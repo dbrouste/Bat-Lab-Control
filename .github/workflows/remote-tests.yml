@@ -1,0 +1,38 @@
+name: Bat Lab - tests Windows distants
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "Jeu de tests a executer"
+        required: true
+        type: choice
+        default: smoke
+        options:
+          - smoke
+          - geometry
+          - all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-windows-tests
+  cancel-in-progress: false
+
+jobs:
+  test-on-windows:
+    name: Tests sur le PC du laboratoire
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 45
+    steps:
+      - name: Charger les scripts de controle (depot prive)
+        uses: actions/checkout@v4
+
+      - name: Executer les tests sur le clone local
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          BATLAB_SUITE: ${{ inputs.suite }}
+        run: |
+          & .\scripts\run-tests.ps1 -Suite $env:BATLAB_SUITE
