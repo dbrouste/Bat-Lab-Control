@@ -44,7 +44,7 @@ try {
             $report.reports += 'pytest.xml'
         }
         elseif ($Mode -eq 'geometry' -or $Mode -eq 'all') {
-            $targets = if ($Mode -eq 'all') { @('tests') } else { @('tests/test_shared_geometry.py', 'tests/test_transverse_ridge.py') }
+            [string[]]$targets = if ($Mode -eq 'all') { @('tests') } else { @('tests/test_shared_geometry.py', 'tests/test_transverse_ridge.py') }
             & $python -m pytest -q @targets $junitArg
             if ($LASTEXITCODE -ne 0) { throw "Tests failed ($LASTEXITCODE)" }
             $report.reports += 'pytest.xml'
