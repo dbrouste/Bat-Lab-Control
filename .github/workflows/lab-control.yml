@@ -40,11 +40,5 @@ jobs:
           & .\scripts\run-agent.ps1 -Mode $env:BATLAB_MODE -ReportDir "$env:RUNNER_TEMP\batlab-report"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Publish machine-readable report
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: batlab-report-${{ github.run_id }}
-          path: ${{ runner.temp }}\batlab-report\
-          if-no-files-found: warn
-          retention-days: 7
+      # Reports remain on the private runner; pytest results and job summary
+      # are visible in Actions logs without consuming artifact storage.
