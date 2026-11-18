@@ -29,6 +29,9 @@ try {
     if ([string]::IsNullOrWhiteSpace($env:BATLAB_PUSH_TOKEN)) {
         throw 'Configure BATLAB_PUSH_TOKEN as a GitHub Actions secret with Contents: Read and write on Bat-Chirp-Laboratory.'
     }
+    # Keep the publishing credential out of the Codex and pytest subprocess environments.
+    $pushToken = $env:BATLAB_PUSH_TOKEN
+    Remove-Item Env:BATLAB_PUSH_TOKEN -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $work) { throw 'Fresh work directory already exists.' }
     & git clone --quiet --no-tags --depth 1 --branch develop 'https://github.com/dbrouste/Bat-Chirp-Laboratory.git' $work
     if ($LASTEXITCODE -ne 0) { throw 'Could not clone laboratory develop.' }
@@ -98,6 +101,7 @@ Documenter dans le message final les tests ajoutes et les ecarts observes.
             'if not errorlevel 1 (echo x-access-token& exit /b 0)',
             'echo %BATLAB_PUSH_TOKEN%'
         )
+        $env:BATLAB_PUSH_TOKEN = $pushToken
         $env:GIT_ASKPASS = $askpass
         $env:GIT_TERMINAL_PROMPT = '0'
         & git -c credential.helper= push --quiet 'https://github.com/dbrouste/Bat-Chirp-Laboratory.git' "HEAD:refs/heads/$branch"
@@ -115,6 +119,7 @@ catch {
     Write-Host "Development failed: $($state.error)"
 }
 finally {
+    Remove-Item Env:BATLAB_PUSH_TOKEN -ErrorAction SilentlyContinue
     Remove-Item Env:GIT_ASKPASS -ErrorAction SilentlyContinue
     Remove-Item Env:GIT_TERMINAL_PROMPT -ErrorAction SilentlyContinue
     if ($askpass -and (Test-Path -LiteralPath $askpass)) { Remove-Item -LiteralPath $askpass -Force }
