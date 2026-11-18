@@ -37,14 +37,15 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'git rev-parse HEAD a echoue' }
         & $python --version
         if ($LASTEXITCODE -ne 0) { throw 'Python ne fonctionne pas' }
+        $junitArg = '--junitxml=' + (Join-Path $ReportDir 'pytest.xml')
         if ($Mode -eq 'smoke') {
-            & $python -m pytest -q tests/test_shared_geometry.py --junitxml=(Join-Path $ReportDir 'pytest.xml')
+            & $python -m pytest -q tests/test_shared_geometry.py $junitArg
             if ($LASTEXITCODE -ne 0) { throw "Smoke tests failed ($LASTEXITCODE)" }
             $report.reports += 'pytest.xml'
         }
         elseif ($Mode -eq 'geometry' -or $Mode -eq 'all') {
             $targets = if ($Mode -eq 'all') { @('tests') } else { @('tests/test_shared_geometry.py', 'tests/test_transverse_ridge.py') }
-            & $python -m pytest -q @targets --junitxml=(Join-Path $ReportDir 'pytest.xml')
+            & $python -m pytest -q @targets $junitArg
             if ($LASTEXITCODE -ne 0) { throw "Tests failed ($LASTEXITCODE)" }
             $report.reports += 'pytest.xml'
         }
