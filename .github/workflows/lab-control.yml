@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'smoke, geometry, all, or Codex read-only review'
+        description: 'Tests, read-only review, or isolated Codex regression development'
         required: true
         type: choice
         default: smoke
@@ -13,6 +13,7 @@ on:
           - geometry
           - all
           - codex-review
+          - codex-develop
 
 permissions:
   contents: read
@@ -24,7 +25,7 @@ concurrency:
 jobs:
   control:
     runs-on: [self-hosted, windows, x64, batlab]
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - name: Checkout private control scripts
         uses: actions/checkout@v4
@@ -36,8 +37,13 @@ jobs:
         env:
           BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
           BATLAB_MODE: ${{ inputs.mode }}
+          BATLAB_PUSH_TOKEN: ${{ secrets.BATLAB_PUSH_TOKEN }}
         run: |
-          & .\scripts\run-agent.ps1 -Mode $env:BATLAB_MODE -ReportDir "$env:RUNNER_TEMP\batlab-report"
+          if ($env:BATLAB_MODE -eq 'codex-develop') {
+            & .\scripts\run-develop.ps1 -ReportDir "$env:RUNNER_TEMP\batlab-develop-$env:GITHUB_RUN_ID"
+          } else {
+            & .\scripts\run-agent.ps1 -Mode $env:BATLAB_MODE -ReportDir "$env:RUNNER_TEMP\batlab-report"
+          }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # Reports remain on the private runner; pytest results and job summary
