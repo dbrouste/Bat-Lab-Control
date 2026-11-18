@@ -1,0 +1,50 @@
+name: Bat Lab - agent control
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'smoke, geometry, all, or Codex read-only review'
+        required: true
+        type: choice
+        default: smoke
+        options:
+          - smoke
+          - geometry
+          - all
+          - codex-review
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-agent-control
+  cancel-in-progress: false
+
+jobs:
+  control:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 45
+    steps:
+      - name: Checkout private control scripts
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Execute bounded laboratory job
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          BATLAB_MODE: ${{ inputs.mode }}
+        run: |
+          & .\scripts\run-agent.ps1 -Mode $env:BATLAB_MODE -ReportDir "$env:RUNNER_TEMP\batlab-report"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish machine-readable report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: batlab-report-${{ github.run_id }}
+          path: ${{ runner.temp }}\batlab-report\
+          if-no-files-found: warn
+          retention-days: 7
