@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "geometry-match-check",
+  "note": "Retry pinned full geometry matching test after fixing private control dispatch routing."
+}
