@@ -1,7 +1,7 @@
 param()
 
 $ErrorActionPreference = 'Stop'
-$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check','geometry-develop-check','geometry-compare-pilot','geometry-compare-full','triage-missed-calibration','replay-missed-candidates','matcher-threshold-sensitivity','high-snr-stage-audit','candidate-width-nms-screen','candidate-morphology','morphology-gate-screen','candidate-rescue-hybrid','hybrid-review-queue')
+$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check','geometry-develop-check','geometry-compare-pilot','geometry-compare-full','triage-missed-calibration','replay-missed-candidates','matcher-threshold-sensitivity','high-snr-stage-audit','candidate-width-nms-screen','candidate-morphology','morphology-gate-screen','candidate-rescue-hybrid','hybrid-review-queue','morphology-native-review-build')
 $cwd = (Get-Location).Path
 $reportDir = Join-Path $env:RUNNER_TEMP ("chat-command-" + $env:GITHUB_RUN_ID)
 New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
@@ -41,7 +41,55 @@ try {
     $state.request_file = $requestPath
     Write-Host "CHAT_COMMAND: file=$requestPath mode=$mode"
 
-    if ($mode -eq 'hybrid-review-queue') {
+    if ($mode -eq 'morphology-native-review-build') {
+        $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+        $toolbox = Split-Path -Parent $env:BATLAB_REPO_PATH
+        $dataRoot = Join-Path (Split-Path -Parent $toolbox) 'Python-data'
+        $runRoot = Join-Path $dataRoot 'lab-geometry-comparisons\run-44668877700'
+        $queue = Join-Path $runRoot 'hybrid-review-queue-v1\hybrid_cases_for_review.csv'
+        $dataset = Join-Path $dataRoot 'dataset-v1'
+        $output = Join-Path $runRoot 'hybrid-review-native-v1'
+        if (-not (Test-Path $python -PathType Leaf)) { throw 'Python venv is missing' }
+        if (-not (Test-Path $queue -PathType Leaf)) { throw 'Pinned human review queue is missing' }
+        if (-not (Test-Path (Join-Path $dataset 'manifest.csv') -PathType Leaf)) { throw 'Frozen dataset manifest missing' }
+        if (Test-Path $output) { throw 'Refuse to overwrite an existing native review project' }
+        $analyserSha = '360ea326ad0a91c84c1495e78aa1f158fb830e65'
+        $work = Join-Path $env:RUNNER_TEMP "batlab-morphology-review-$env:GITHUB_RUN_ID"
+        New-Item -ItemType Directory -Force -Path $work | Out-Null
+        $analyser = Join-Path $work 'analyser'
+        & git clone --quiet --no-tags --depth 15 --branch develop 'https://github.com/dbrouste/Bat-Acoustic-Analyser.git' $analyser
+        if ($LASTEXITCODE -ne 0) { throw 'Could not clone native analyser' }
+        & git -C $analyser checkout --quiet --detach $analyserSha
+        if ($LASTEXITCODE -ne 0 -or (& git -C $analyser rev-parse HEAD).Trim() -ne $analyserSha) {
+            throw 'Could not pin native analyser version'
+        }
+        $oldPythonPath = $env:PYTHONPATH
+        $oldQtPlatform = $env:QT_QPA_PLATFORM
+        $oldPytestPlugins = $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD
+        try {
+            $env:PYTHONPATH = $analyser
+            $env:QT_QPA_PLATFORM = 'offscreen'
+            $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = '1'
+            Push-Location -LiteralPath $analyser
+            try {
+                & $python -B -m pytest -q tests/test_scientific_review.py -k morphology_queue_import
+                if ($LASTEXITCODE -ne 0) { throw 'Native morphology importer synthetic regression failed' }
+            }
+            finally { Pop-Location }
+            & $python -B (Join-Path $cwd 'scripts\build_native_morphology_review.py') $queue $dataset $output
+            if ($LASTEXITCODE -ne 0) { throw 'Native morphology export failed' }
+            & $python -B (Join-Path $cwd 'scripts\validate_native_morphology_review.py') $output $analyser
+            $state.test_exit_code = $LASTEXITCODE
+            if ($LASTEXITCODE -ne 0) { throw 'Real native morphology project failed importer validation' }
+            $state.status = 'passed'
+        }
+        finally {
+            $env:PYTHONPATH = $oldPythonPath
+            $env:QT_QPA_PLATFORM = $oldQtPlatform
+            $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = $oldPytestPlugins
+        }
+    }
+    elseif ($mode -eq 'hybrid-review-queue') {
         $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
         $dataRoot = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
         $root = Join-Path $dataRoot 'lab-geometry-comparisons\run-44668877700'
