@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location("autonomy", Path(__file__).resolve().parents[1] / "scripts" / "run-autonomous.py")
@@ -112,6 +113,35 @@ class GuardTests(unittest.TestCase):
                                                Path(tmp), record)
             self.assertEqual(mock_codex.call_count, 3)
             self.assertEqual(len(record["planner_format_errors"]), 3)
+
+    def test_pytest_diagnostic_includes_failed_test_and_assertion(self):
+        output = (
+            "=== FAILURES ===\n"
+            "E   AssertionError: previous report was truncated\n"
+            "FAILED tests/test_autonomy_report_atomic_write.py::test_write_failure "
+            "- AssertionError: previous report was truncated\n"
+            "1 failed, 120 passed\n"
+        )
+        diagnostic = autonomy.pytest_failure_diagnostic(output)
+        self.assertIn("FAILED tests/test_autonomy_report_atomic_write.py", diagnostic)
+        self.assertIn("AssertionError", diagnostic)
+        self.assertNotIn("120 passed", diagnostic)
+
+    def test_pytest_diagnostic_redacts_windows_user_paths(self):
+        sample = "FAILED tests/test_example.py - IOError: C:\\\\Users\\\\person\\\\secret\\\\file.wav"
+        diagnostic = autonomy.pytest_failure_diagnostic(sample)
+        self.assertIn("<local-path>", diagnostic)
+        self.assertNotIn("person", diagnostic)
+
+    def test_pytest_failure_exposes_bounded_details_for_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = "FAILED tests/test_autonomy_atomic.py::test_rollback - AssertionError: previous file replaced"
+            with patch.object(autonomy.subprocess, "run", return_value=SimpleNamespace(
+                    stdout=source, stderr="", returncode=1)):
+                target = Path(tmp) / "pytest.log"
+                with self.assertRaisesRegex(RuntimeError, "test_rollback"):
+                    autonomy.pytest(Path(tmp), "python", target)
+                self.assertIn(source, target.read_text(encoding="utf-8"))
 
     def test_scientific_ast_protected(self):
         with tempfile.TemporaryDirectory() as tmp:

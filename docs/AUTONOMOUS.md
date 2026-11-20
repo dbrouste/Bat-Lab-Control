@@ -98,6 +98,21 @@ Les erreurs de format sont indiquées dans les logs sous
 `planner_format_errors` ainsi que `planner_attempts`. Après trois
 réponses invalides, le cycle reste bloqué et aucune fusion ne se produit.
 
+## Retour d'erreur des tests dans les corrections Codex
+
+En cas d'échec de pytest, le contrôleur conserve le journal complet dans
+`candidate-tests-N.log` sur le runner. Il extrait uniquement les lignes
+principales `FAILED`, `ERROR`, `E` et exceptions (en masquant les chemins
+absolus Windows) pour alimenter le prochain essai Codex. Les détails
+sont limités en longueur ; ils apparaissent également sous
+`AUTONOMY_ATTEMPT_N_ERROR` dans le journal du workflow.
+
+Il reste au maximum deux tentatives correctives supplémentaires. Si les
+tests échouent encore, la correction est refusée et le run s'arrête.
+Les changements des cycles déjà fusionnés restent dans `develop`.
+Le contrôleur n'affaiblit pas les assertions et ne fusionne jamais
+un patch dont les tests échouent.
+
 ## Limites de la V1
 
 L'agent ne pilote pas encore la recherche d'harmoniques, la suppression
