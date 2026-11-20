@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "geometry-match-check",
+  "note": "Run targeted and full test suites on pinned geometry optimal matching branch 2d014692; synthetic tests only."
+}
