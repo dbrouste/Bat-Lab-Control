@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "morphology-native-review-build",
+  "note": "Run dedicated headless morphology import tests on pinned analyser develop b35a5cc, assemble 35 local workspace-only calibration cases, verify real importer, no Qt installs or original file edits."
+}
