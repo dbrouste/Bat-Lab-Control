@@ -287,6 +287,34 @@ class GuardTests(unittest.TestCase):
                 self.assertIn("quarantined",
                               autonomy.blocked_goal_reason(plan, []))
 
+    def test_quarantine_considers_reason_when_goal_omits_atomic_keyword(self):
+        # Run 44815813468 cycle 13: the goal was phrased generically, while
+        # its justification explicitly proposed a temporary-file replacement.
+        examples = (
+            ("Preserve existing campaign_summary.json on write failure "
+             "in local_campaign.save_reports",
+             "Summary direct write truncates the old file; a temporary file "
+             "and replacement prevent data loss."),
+            ("Preserve existing campaign summary on failure in save_reports",
+             "Writing through a tempfile and os.replace would avoid truncation."),
+            ("Prevent report HTML truncation in write_html",
+             "Use an atomic replacement instead of writing directly."),
+        )
+        for goal, reason in examples:
+            with self.subTest(goal=goal):
+                self.assertIn("quarantined", autonomy.blocked_goal_reason(
+                    {"goal": goal, "reason": reason}, []))
+
+    def test_quarantine_reason_still_allows_unrelated_repairs(self):
+        # Mentioning the problem as background must not block a CSV fix
+        # when the goal does not target the atomic JSON/HTML replacement.
+        proposal = {
+            "goal": "Validate CSV fields before exporting",
+            "reason": "Atomic JSON summary replacement is handled separately; "
+                      "the current bug concerns CSV columns.",
+        }
+        self.assertIsNone(autonomy.blocked_goal_reason(proposal, []))
+
     def test_quarantine_does_not_block_independent_summary_fixes(self):
         allowed = (
             "Defer summary writing until after CSV export succeeds",
