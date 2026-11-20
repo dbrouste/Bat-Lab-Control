@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "morphology-native-review-build",
+  "note": "Create signed native morphology.analyser.csv project for exact 35 calibration cases using isolated workspace WAV/JSON; validate with pinned Bat-Acoustic-Analyser real scientific importer; preserve human decisions blank and never modify originals."
+}
