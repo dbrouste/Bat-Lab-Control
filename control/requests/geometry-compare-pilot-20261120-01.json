@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "geometry-compare-pilot",
+  "note": "Run read-only 3 WAV calibration paired comparison cc925d2 vs 7ec7403 with identical detector snapshot; never read held-out test audio."
+}
