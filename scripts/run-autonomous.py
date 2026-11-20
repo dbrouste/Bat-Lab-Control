@@ -337,6 +337,14 @@ def publish(repo: Path, token: str, branch: str, base_sha: str, goal: str,
     return pr["html_url"]
 
 
+def validated_batch() -> str:
+    """Optional unique stage name, keeps the true Actions run ID for audit."""
+    name = os.getenv("BATLAB_BATCH", "")
+    if name and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,23}", name):
+        raise ValueError("Invalid BATLAB_BATCH; allowed lowercase alphanumeric/hyphens")
+    return name
+
+
 def run() -> int:
     root = Path(__file__).resolve().parents[1]
     config = json.loads((root / "control" / "autonomy-policy.json").read_text(encoding="utf-8"))
@@ -360,10 +368,13 @@ def run() -> int:
     run_id = os.environ.get("GITHUB_RUN_ID", "manual")
     if not re.fullmatch(r"\d+", run_id):
         raise ValueError("Only GitHub Actions may publish")
-    base_dir = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir())) / f"batlab-autonomy-{run_id}"
+    batch = validated_batch()
+    suffix = f"-{batch}" if batch else ""
+    base_dir = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir())) / f"batlab-autonomy-{run_id}{suffix}"
     base_dir.mkdir(parents=True, exist_ok=False)
     summary_path = base_dir / "summary.json"
-    report = {"schema": 1, "run_id": run_id, "started_utc": datetime.now(timezone.utc).isoformat(),
+    report = {"schema": 1, "run_id": run_id, "batch": batch,
+              "started_utc": datetime.now(timezone.utc).isoformat(),
               "status": "running", "attempts": []}
     deadline = time.monotonic() + MAX_MINUTES * 60
     completed = []
@@ -468,7 +479,7 @@ alternative task or report no safe work.""", cycle_dir, record, rejected_goals)
                                   + "\nCorrect the concrete problem, then rerun checks. "
                                   "Do not delete, weaken, or edit existing tests; do not "
                                   "change any file outside the original allowlist.")
-                branch = f"autonomy/maintenance-{run_id}-{index}"
+                branch = f"autonomy/maintenance-{run_id}{suffix}-{index}"
                 pr_url = publish(repo, token, branch, base_sha, plan["goal"], files,
                                  cycle_dir / "pr.json")
                 record.update({"status": "merged_develop", "pr": pr_url})

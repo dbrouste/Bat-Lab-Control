@@ -1,0 +1,50 @@
+name: Bat Lab - staged 5 then 10 campaign
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/campaign-requests/*.json'
+  workflow_dispatch:
+    inputs:
+      staged:
+        description: 'After 5/5 clean merges, allow two more 5-cycle batches'
+        type: boolean
+        default: false
+        required: true
+
+permissions:
+  contents: read
+
+# Same group as ordinary maintenance: never run these Codex workflows together.
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  campaign:
+    name: Five-cycle trial then two conditional five-cycle batches
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 360
+    steps:
+      - name: Checkout trusted private controller
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify guardrails
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+        run: |
+          & (Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe') -B -m unittest discover -s tests -p test_autonomy_controller.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Execute staged campaign and check every 30 minutes
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          BATLAB_PUSH_TOKEN: ${{ secrets.BATLAB_PUSH_TOKEN }}
+          STAGED: ${{ github.event_name == 'push' || inputs.staged }}
+        run: |
+          $staged = ($env:STAGED -eq 'true')
+          & .\scripts\run-campaign.ps1 -Staged:$staged
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
