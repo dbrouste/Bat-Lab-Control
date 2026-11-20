@@ -1,7 +1,7 @@
 param()
 
 $ErrorActionPreference = 'Stop'
-$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check','geometry-develop-check','geometry-compare-pilot','geometry-compare-full','triage-missed-calibration','replay-missed-candidates','matcher-threshold-sensitivity','high-snr-stage-audit','candidate-width-nms-screen','candidate-morphology','morphology-gate-screen','candidate-rescue-hybrid')
+$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check','geometry-develop-check','geometry-compare-pilot','geometry-compare-full','triage-missed-calibration','replay-missed-candidates','matcher-threshold-sensitivity','high-snr-stage-audit','candidate-width-nms-screen','candidate-morphology','morphology-gate-screen','candidate-rescue-hybrid','hybrid-review-queue')
 $cwd = (Get-Location).Path
 $reportDir = Join-Path $env:RUNNER_TEMP ("chat-command-" + $env:GITHUB_RUN_ID)
 New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
@@ -41,7 +41,22 @@ try {
     $state.request_file = $requestPath
     Write-Host "CHAT_COMMAND: file=$requestPath mode=$mode"
 
-    if ($mode -eq 'candidate-rescue-hybrid') {
+    if ($mode -eq 'hybrid-review-queue') {
+        $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+        $dataRoot = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
+        $root = Join-Path $dataRoot 'lab-geometry-comparisons\run-44668877700'
+        $morph = Join-Path $root 'candidate-morphology-v1'
+        $hybrid = Join-Path $root 'candidate-hybrid-screen-v1'
+        $out = Join-Path $root 'hybrid-review-queue-v1'
+        if (-not (Test-Path $python -PathType Leaf)) { throw 'Python venv missing' }
+        if (-not (Test-Path (Join-Path $morph 'summary.json') -PathType Leaf)) { throw 'Morphology summary missing' }
+        if (-not (Test-Path (Join-Path $hybrid 'summary.json') -PathType Leaf)) { throw 'Hybrid summary missing' }
+        & $python -B (Join-Path $cwd 'scripts\build_hybrid_review_queue.py') $morph $hybrid $out
+        $state.test_exit_code = $LASTEXITCODE
+        if ($LASTEXITCODE -ne 0) { throw "Human review queue export failed ($LASTEXITCODE)" }
+        $state.status = 'passed'
+    }
+    elseif ($mode -eq 'candidate-rescue-hybrid') {
         $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
         $toolbox = Split-Path -Parent $env:BATLAB_REPO_PATH
         $dataRoot = Join-Path (Split-Path -Parent $toolbox) 'Python-data'
