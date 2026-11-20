@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "geometry-scale-check",
+  "note": "Rerun continuous normalizer tests pinned 96dea7e after updating historical fallback expectation and explicit policy metadata."
+}
