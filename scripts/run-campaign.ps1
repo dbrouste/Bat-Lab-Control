@@ -1,7 +1,7 @@
 # Orchestrate up to 5 + 10 autonomous cycles without increasing the hard per-run cap.
 # The second and third batches are only permitted after the preceding batch
 # completes with all five candidates validated and merged.
-param([switch]$Staged)
+param([switch]$Staged, [switch]$ResumeThree)
 
 $ErrorActionPreference = 'Stop'
 $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
@@ -24,8 +24,13 @@ if ($policy.enabled -ne $true -or $policy.max_cycles -ne 5) {
 }
 
 function Invoke-AutonomyBatch {
-    param([Parameter(Mandatory=$true)][string]$Name)
+    param([Parameter(Mandatory=$true)][string]$Name, [int]$Required = 5)
     $env:BATLAB_BATCH = $Name
+    if ($Required -eq 3 -and $Name -eq 'resume-3') {
+        $env:BATLAB_RESUME_THREE = '44815813468:12'
+    } else {
+        Remove-Item Env:BATLAB_RESUME_THREE -ErrorAction SilentlyContinue
+    }
     $stdout = Join-Path $env:RUNNER_TEMP ("batlab-" + $env:GITHUB_RUN_ID + "-" + $Name + ".stdout.log")
     $stderr = Join-Path $env:RUNNER_TEMP ("batlab-" + $env:GITHUB_RUN_ID + "-" + $Name + ".stderr.log")
     Write-Host "AUTONOMY_CAMPAIGN_START: $Name"
@@ -79,7 +84,7 @@ function Invoke-AutonomyBatch {
         Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ("- " + $Name + ": " + $payload.status + ", merged=" + $merged + ", rejected=" + $rejected + ", attempts=" + $count + ".")
     }
     # Fail closed for any candidate rejection, skipped work, timeout, or incomplete stage.
-    if ($payload.status -ne 'max_cycles_reached' -or $merged -ne 5 -or $rejected -ne 0 -or $count -ne 5) {
+    if ($payload.status -ne 'max_cycles_reached' -or $merged -ne $Required -or $rejected -ne 0 -or $count -ne $Required) {
         throw "AUTONOMY_CAMPAIGN_STOP: $Name was not 5/5 clean; promotion to next batch is forbidden."
     }
     foreach ($attempt in $payload.attempts) {
@@ -87,7 +92,7 @@ function Invoke-AutonomyBatch {
             throw "AUTONOMY_CAMPAIGN_STOP: $Name has an unmerged or unverifiable cycle."
         }
     }
-    Write-Host "AUTONOMY_CAMPAIGN_PASS: $Name 5/5"
+    Write-Host "AUTONOMY_CAMPAIGN_PASS: $Name $Required/$Required"
 }
 
 if ($env:GITHUB_STEP_SUMMARY) {
@@ -95,9 +100,15 @@ if ($env:GITHUB_STEP_SUMMARY) {
     Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ('Staged continuation (5 then 10): ' + $Staged.IsPresent)
 }
 
-Invoke-AutonomyBatch -Name 'trial-5'
-if ($Staged) {
-    Invoke-AutonomyBatch -Name 'extend-1'
-    Invoke-AutonomyBatch -Name 'extend-2'
+if ($ResumeThree) {
+    if ($Staged) { throw 'ResumeThree and Staged are mutually exclusive.' }
+    Invoke-AutonomyBatch -Name 'resume-3' -Required 3
+    Write-Host 'AUTONOMY_CAMPAIGN_COMPLETE: resumed 3/3; historical 12/15 must be independently verified.'
+} else {
+    Invoke-AutonomyBatch -Name 'trial-5'
+    if ($Staged) {
+        Invoke-AutonomyBatch -Name 'extend-1'
+        Invoke-AutonomyBatch -Name 'extend-2'
+    }
+    Write-Host 'AUTONOMY_CAMPAIGN_COMPLETE: all required batches passed'
 }
-Write-Host 'AUTONOMY_CAMPAIGN_COMPLETE: all required batches passed'
