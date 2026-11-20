@@ -5,6 +5,7 @@ Windows runner account; Codex/test steps receive NO GitHub publishing credential
 """
 from __future__ import annotations
 
+import ast
 import fnmatch
 import json
 import os
@@ -30,6 +31,8 @@ NEW_TEST_PATTERN = "tests/test_autonomy_*.py"
 MAX_CHANGED = 5
 MAX_ADDITIONS = 300
 MAX_DELETIONS = 100
+# All benchmark/scoring/campaign logic is structurally immutable in auto-merge.
+EDITABLE_CAMPAIGN_HELPERS = frozenset({"connect_db", "save_reports"})
 
 
 def command(args: list[str], *, cwd: Path | None = None, env: dict | None = None,
@@ -102,6 +105,26 @@ def changed_files(repo: Path) -> tuple[list[str], list[str]]:
     if adds > MAX_ADDITIONS or dels > MAX_DELETIONS:
         raise ValueError("Diff exceeds patch budget")
     return sorted(paths), sorted(new_tests)
+
+
+def protect_scientific_code(repo: Path, baseline_sha: str) -> None:
+    """AST-check that Codex changed no scientific or campaign logic.
+
+    In local_campaign.py ONLY connect_db/save_reports helper bodies may vary;
+    everything else (imports, constants, scores, thresholds, run logic) is frozen.
+    """
+    path = "laboratory/local_campaign.py"
+    baseline = git(repo, "show", f"{baseline_sha}:{path}")
+    candidate = (repo / path).read_text(encoding="utf-8")
+
+    def protected_ast(source: str) -> list[str]:
+        tree = ast.parse(source)
+        return [ast.dump(node, include_attributes=False) for node in tree.body
+                if not (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        and node.name in EDITABLE_CAMPAIGN_HELPERS)]
+
+    if protected_ast(baseline) != protected_ast(candidate):
+        raise ValueError("Protected campaign/scoring logic changed; human review required")
 
 
 def parse_plan(raw: str) -> dict:
@@ -230,7 +253,7 @@ def run() -> int:
                 pytest(repo, str(py), cycle_dir / "baseline-tests.log")
                 plan = parse_plan(codex(repo, """Read this source-only checkout. Propose ONE small, demonstrable MAINTENANCE bug fix in
 laboratory/local_campaign.py or laboratory/report.py, backed by a NEW test file named
-tests/test_autonomy_*.py. Do not modify scoring definitions, benchmarks, datasets,
+tests/test_autonomy_*.py. In local_campaign.py ONLY connect_db and save_reports may change. Do not modify scoring definitions, benchmarks, datasets,
 WAVs, annotations, scientific acceptance thresholds, or evaluation protocols.
 Do not propose work already completed. Previously completed goals: """
                       + json.dumps(completed) + """\nReturn ONLY JSON with EXACT keys goal and reason (plain strings). If no safe
@@ -242,7 +265,8 @@ useful task remains, choose the goal 'No further safe maintenance changes'.""",
                     break
                 prompt = ("Fix the following narrow maintenance issue in this isolated source-only checkout: "
                           + plan["goal"] + ". Reason: " + plan["reason"] + "\n"
-                          "Edit ONLY laboratory/local_campaign.py or laboratory/report.py, and CREATE at least "
+                          "Edit ONLY laboratory/report.py or helper connect_db/save_reports in "
+                          "laboratory/local_campaign.py, and CREATE at least "
                           "one NEW test at tests/test_autonomy_*.py. Do not modify any existing test. "
                           "No edits to evaluation metrics, scoring, dataset, manifest, labels, thresholds, "
                           "calibration/test split, Git metadata, dependency files or CI. "
@@ -254,6 +278,7 @@ useful task remains, choose the goal 'No further safe maintenance changes'.""",
                         if git(repo, "rev-parse", "HEAD") != base_sha:
                             raise ValueError("Codex moved Git HEAD")
                         files, _ = changed_files(repo)
+                        protect_scientific_code(repo, base_sha)
                         pytest(repo, str(py), cycle_dir / f"candidate-tests-{attempt}.log")
                         record["files"] = files
                         break
@@ -270,6 +295,7 @@ useful task remains, choose the goal 'No further safe maintenance changes'.""",
                 files, _ = changed_files(repo)
                 if files != record["files"]:
                     raise ValueError("File set changed during checks")
+                protect_scientific_code(repo, base_sha)
                 review_text = codex(repo,
                     "Independent read-only review of the current diff. Check correctness, "
                     "new regression coverage, safety, no modified scientific metrics, "
