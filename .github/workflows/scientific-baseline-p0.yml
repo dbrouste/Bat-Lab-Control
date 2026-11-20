@@ -1,0 +1,92 @@
+name: Bat Lab - P0 scientific baseline audit
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/baseline-audit-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: Reproduce frozen calibration baseline read-only
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 60
+    steps:
+      - name: Checkout trusted private controller
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate request and compare pinned benchmark
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:BATLAB_REPO_PATH) { throw 'BATLAB_REPO_PATH not configured' }
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD -- 'control/baseline-audit-requests/')
+          if ($LASTEXITCODE -ne 0) { throw 'Could not inspect triggering commit' }
+          $added = @($added | Where-Object { $_ -and $_.Trim() })
+          if ($added.Count -ne 1 -or $added[0] -notmatch '^control/baseline-audit-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Expected exactly one added P0 audit request'
+          }
+          $request = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($request.schema_version -ne 1 -or $request.mode -ne 'scientific-baseline-p0' -or
+              @($request.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -gt 0) {
+            throw 'Unsupported P0 request schema'
+          }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Lab Python missing' }
+          $toolbox = Split-Path -Parent $env:BATLAB_REPO_PATH
+          $dataRoot = Join-Path (Split-Path -Parent $toolbox) 'Python-data'
+          $dataset = Join-Path $dataRoot 'dataset-v1'
+          $reference = Join-Path $dataRoot 'lab-geometry-comparisons\run-44668877700\after\report.json'
+          $out = Join-Path $dataRoot "lab-scientific-baselines\p0-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $out) { throw 'Existing P0 output; refuse overwrite' }
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $validator = Join-Path $env:GITHUB_WORKSPACE 'scripts\audit_scientific_baseline.py'
+          & $python -B $validator --phase preflight --dataset $dataset --reference-report $reference --output (Join-Path $out 'preflight.json')
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline preflight failed; see SCIENTIFIC_BASELINE_RESULT' }
+          $labSha = '7ec740313af65a2c10f4926bc1a233c4aaa4ed70'
+          $detectorSha = 'db919efb8db0bca3692385383762b50e9cd3ae16'
+          $work = Join-Path $env:RUNNER_TEMP "batlab-p0-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $work) { throw 'Unexpected P0 working directory' }
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          $lab = Join-Path $work 'laboratory'
+          $detector = Join-Path $work 'processing'
+          & git clone --quiet --no-tags --branch develop 'https://github.com/dbrouste/Bat-Chirp-Laboratory.git' $lab
+          if ($LASTEXITCODE -ne 0) { throw 'Lab checkout failed' }
+          & git -C $lab checkout --quiet --detach $labSha
+          if ($LASTEXITCODE -ne 0 -or (& git -C $lab rev-parse HEAD).Trim() -ne $labSha) { throw 'Pinned lab SHA unavailable' }
+          & git clone --quiet --no-tags (Join-Path $toolbox 'bat_full_spectrum_processing') $detector
+          if ($LASTEXITCODE -ne 0) { throw 'Detector snapshot failed' }
+          & git -C $detector checkout --quiet --detach $detectorSha
+          if ($LASTEXITCODE -ne 0 -or (& git -C $detector rev-parse HEAD).Trim() -ne $detectorSha) { throw 'Pinned detector SHA unavailable' }
+          $oldPythonPath = $env:PYTHONPATH
+          $oldNoUserSite = $env:PYTHONNOUSERSITE
+          try {
+            $env:PYTHONPATH = $lab
+            $env:PYTHONNOUSERSITE = '1'
+            & $python -B -m laboratory --dataset $dataset --out (Join-Path $out 'replay') --processing-root $detector --workers 4 --include-reviewed-negatives
+            if ($LASTEXITCODE -ne 0) { throw 'Pinned calibration replay failed' }
+          }
+          finally {
+            $env:PYTHONPATH = $oldPythonPath
+            $env:PYTHONNOUSERSITE = $oldNoUserSite
+          }
+          & $python -B $validator --phase compare --dataset $dataset --reference-report $reference --replay-report (Join-Path $out 'replay\report.json') --output (Join-Path $out 'scientific_baseline.json')
+          if ($LASTEXITCODE -ne 0) { throw 'Scientific baseline mismatch; promotion BLOCKED' }
+          Write-Host "P0_AUDIT_SUCCESS: status=passed scope=calibration run_id=$env:GITHUB_RUN_ID"
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P0 scientific baseline' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- Status: **passed**' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- Dataset: frozen calibration only; test WAV/JSON not read' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Results on runner: $out" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
