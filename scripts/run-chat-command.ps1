@@ -41,7 +41,7 @@ try {
     $state.request_file = $requestPath
     Write-Host "CHAT_COMMAND: file=$requestPath mode=$mode"
 
-    if ($mode -in @('baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check')) {
+    if ($mode -in @('baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check')) {
         # This SHA is the source commit of draft PR #2. Never use the unverified
         # working tree for this comparison and never modify the user's local clone.
         $ref = 'develop'
