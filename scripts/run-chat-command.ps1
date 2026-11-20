@@ -1,7 +1,7 @@
 param()
 
 $ErrorActionPreference = 'Stop'
-$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check','geometry-develop-check','geometry-compare-pilot','geometry-compare-full')
+$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check','geometry-develop-check','geometry-compare-pilot','geometry-compare-full','triage-missed-calibration')
 $cwd = (Get-Location).Path
 $reportDir = Join-Path $env:RUNNER_TEMP ("chat-command-" + $env:GITHUB_RUN_ID)
 New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
@@ -41,7 +41,22 @@ try {
     $state.request_file = $requestPath
     Write-Host "CHAT_COMMAND: file=$requestPath mode=$mode"
 
-    if ($mode -in @('geometry-compare-pilot','geometry-compare-full')) {
+    if ($mode -eq 'triage-missed-calibration') {
+        # Read ONLY the previously verified calibration benchmark report.
+        # The full raw case queues are saved locally, not uploaded to GitHub.
+        $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+        $dataRoot = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
+        $source = Join-Path $dataRoot 'lab-geometry-comparisons\run-44668877700\after\report.json'
+        $output = Join-Path $dataRoot 'lab-geometry-comparisons\run-44668877700\diagnostic-v1'
+        if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Lab Python not available' }
+        if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw 'Calibration source report missing' }
+        & $python -B (Join-Path $cwd 'scripts\triage_calibration.py') $source $output
+        $state.test_exit_code = $LASTEXITCODE
+        if ($LASTEXITCODE -ne 0) { throw "Calibration report triage failed ($LASTEXITCODE)" }
+        $state.status = 'passed'
+        Write-Host 'CHIRP_MISS_TRIAGE_LOCAL_OUTPUT: diagnostic-v1 beside after/report.json'
+    }
+    elseif ($mode -in @('geometry-compare-pilot','geometry-compare-full')) {
         $scope = if ($mode -eq 'geometry-compare-pilot') { 'pilot' } else { 'full' }
         & (Join-Path $cwd 'scripts\compare-geometry-calibration.ps1') -Scope $scope
         $state.test_exit_code = $LASTEXITCODE
