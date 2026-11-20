@@ -1,7 +1,7 @@
 param()
 
 $ErrorActionPreference = 'Stop'
-$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check','geometry-develop-check','geometry-compare-pilot','geometry-compare-full','triage-missed-calibration')
+$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check','geometry-develop-check','geometry-compare-pilot','geometry-compare-full','triage-missed-calibration','replay-missed-candidates')
 $cwd = (Get-Location).Path
 $reportDir = Join-Path $env:RUNNER_TEMP ("chat-command-" + $env:GITHUB_RUN_ID)
 New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
@@ -41,7 +41,41 @@ try {
     $state.request_file = $requestPath
     Write-Host "CHAT_COMMAND: file=$requestPath mode=$mode"
 
-    if ($mode -eq 'triage-missed-calibration') {
+    if ($mode -eq 'replay-missed-candidates') {
+        $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+        $toolbox = Split-Path -Parent $env:BATLAB_REPO_PATH
+        $dataRoot = Join-Path (Split-Path -Parent $toolbox) 'Python-data'
+        $dataset = Join-Path $dataRoot 'dataset-v1'
+        $source = Join-Path $dataRoot 'lab-geometry-comparisons\run-44668877700\after\report.json'
+        $output = Join-Path $dataRoot 'lab-geometry-comparisons\run-44668877700\candidate-gates-v1'
+        $processing = Join-Path $toolbox 'bat_full_spectrum_processing'
+        if (-not (Test-Path $source -PathType Leaf)) { throw 'Pinned calibration report missing' }
+        if (-not (Test-Path $python -PathType Leaf)) { throw 'Python venv missing' }
+        if (-not (Test-Path (Join-Path $dataset 'manifest.csv') -PathType Leaf)) { throw 'Calibration manifest missing' }
+        if (-not (Test-Path (Join-Path $processing 'benchmark\reassignment_detector_seeds.py') -PathType Leaf)) { throw 'Detector source missing' }
+
+        $labSha = '7ec740313af65a2c10f4926bc1a233c4aaa4ed70'
+        $processingSha = 'db919efb8db0bca3692385383762b50e9cd3ae16'
+        $work = Join-Path $env:RUNNER_TEMP "batlab-candidate-replay-$env:GITHUB_RUN_ID"
+        New-Item -ItemType Directory -Force -Path $work | Out-Null
+        $lab = Join-Path $work 'laboratory'
+        $detector = Join-Path $work 'detector'
+        & git clone --quiet --no-tags --depth 15 --branch develop 'https://github.com/dbrouste/Bat-Chirp-Laboratory.git' $lab
+        if ($LASTEXITCODE -ne 0) { throw 'Could not clone laboratory' }
+        & git -C $lab checkout --quiet --detach $labSha
+        if ($LASTEXITCODE -ne 0 -or (& git -C $lab rev-parse HEAD).Trim() -ne $labSha) { throw 'Could not pin laboratory revision' }
+        & git clone --quiet --no-tags $processing $detector
+        if ($LASTEXITCODE -ne 0) { throw 'Could not snapshot detector' }
+        & git -C $detector checkout --quiet --detach $processingSha
+        if ($LASTEXITCODE -ne 0 -or (& git -C $detector rev-parse HEAD).Trim() -ne $processingSha) { throw 'Could not pin detector revision' }
+
+        & $python -B (Join-Path $cwd 'scripts\replay_missed_candidates.py') --report $source --dataset $dataset --lab $lab --processing $detector --output $output
+        $state.test_exit_code = $LASTEXITCODE
+        if ($LASTEXITCODE -ne 0) { throw "Exact candidate replay failed ($LASTEXITCODE)" }
+        $state.status = 'passed'
+        Write-Host 'CHIRP_CANDIDATE_GATE_LOCAL_OUTPUT: candidate-gates-v1 beside after/report.json'
+    }
+    elseif ($mode -eq 'triage-missed-calibration') {
         # Read ONLY the previously verified calibration benchmark report.
         # The full raw case queues are saved locally, not uploaded to GitHub.
         $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
