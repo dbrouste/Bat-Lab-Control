@@ -1,7 +1,7 @@
 param()
 
 $ErrorActionPreference = 'Stop'
-$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check')
+$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check')
 $cwd = (Get-Location).Path
 $reportDir = Join-Path $env:RUNNER_TEMP ("chat-command-" + $env:GITHUB_RUN_ID)
 New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
@@ -41,7 +41,7 @@ try {
     $state.request_file = $requestPath
     Write-Host "CHAT_COMMAND: file=$requestPath mode=$mode"
 
-    if ($mode -eq 'baseline-verify' -or $mode -eq 'baseline-fix-check') {
+    if ($mode -in @('baseline-verify','baseline-fix-check','worker-fix-check')) {
         # This SHA is the source commit of draft PR #2. Never use the unverified
         # working tree for this comparison and never modify the user's local clone.
         $ref = 'develop'
@@ -49,6 +49,10 @@ try {
         if ($mode -eq 'baseline-fix-check') {
             $ref = 'fix/local-campaign-test-expectation-20261120'
             $expected = '9f1ca2b6eada91ce751bbe71df5a735639bcdd92'
+        }
+        elseif ($mode -eq 'worker-fix-check') {
+            $ref = 'fix/incomplete-worker-scores-20261120'
+            $expected = 'ec7f1b93328623e8a2babbfa5853974aced0c810'
         }
         $work = Join-Path $reportDir 'laboratory-baseline'
         $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
@@ -65,9 +69,17 @@ try {
                 throw "Baseline commit moved; expected $expected, got $headSha"
             }
             Write-Host "BASELINE_SHA: $headSha"
-            if ($mode -eq 'baseline-fix-check') {
+            if ($mode -eq 'worker-fix-check') {
+                & $python -m pytest -q tests/test_review_worker_regressions.py tests/test_laboratory.py
+                $targetExit = $LASTEXITCODE
+                Write-Host "WORKER_TARGETED_EXIT: $targetExit"
+                if ($targetExit -ne 0) { throw "Worker regression tests failed ($targetExit)." }
+                & $python -m pytest -q tests '--ignore=tests/test_review_geometry_regressions.py'
+            }
+            elseif ($mode -eq 'baseline-fix-check') {
                 & $python -m pytest -q tests/test_local_campaign.py
-            } else {
+            }
+            else {
                 & $python -m pytest -q 'tests/test_local_campaign.py::test_threshold_sweep_reuses_scores_without_reanalysis'
             }
             $state.test_exit_code = $LASTEXITCODE
