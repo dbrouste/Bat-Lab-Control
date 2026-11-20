@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "geometry-compare-full",
+  "note": "Paired read-only full frozen calibration benchmark (all validated positive WAVs plus explicitly reviewed no_chirp) before cc925d2 vs after 7ec7403; preserve test partition."
+}
