@@ -1,0 +1,321 @@
+"""Bounded, fail-closed Codex maintenance loop for Bat-Chirp-Laboratory.
+
+Never edits local clones/datasets or scientific metrics. Executes on a dedicated
+Windows runner account; Codex/test steps receive NO GitHub publishing credentials.
+"""
+from __future__ import annotations
+
+import fnmatch
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+TARGET = "dbrouste/Bat-Chirp-Laboratory"
+TARGET_BRANCH = "develop"
+MAX_CYCLES = 5
+MAX_RETRIES = 2
+MAX_MINUTES = 120
+# Narrow, *hard-coded* scope. The JSON config cannot expand it.
+MODIFIABLE = frozenset({"laboratory/local_campaign.py", "laboratory/report.py"})
+NEW_TEST_PATTERN = "tests/test_autonomy_*.py"
+MAX_CHANGED = 5
+MAX_ADDITIONS = 300
+MAX_DELETIONS = 100
+
+
+def command(args: list[str], *, cwd: Path | None = None, env: dict | None = None,
+            input_text: str | None = None, timeout: int = 240) -> str:
+    result = subprocess.run(args, cwd=cwd, env=env, input=input_text,
+                            capture_output=True, text=True, encoding="utf-8",
+                            errors="replace", timeout=timeout, check=False)
+    if result.returncode:
+        raise RuntimeError(f"{args[0]} ({result.returncode}): {result.stdout[-1500:]} {result.stderr[-1500:]}")
+    return result.stdout.rstrip("\r\n")
+
+
+def git(repo: Path, *args: str, env: dict | None = None) -> str:
+    return command(["git", "-C", str(repo), *args], env=env, timeout=90)
+
+
+def safe_env() -> dict[str, str]:
+    """No token, GitHub context, corpus pointers or publishing credentials to Codex/tests."""
+    prefixes = ("BATLAB_", "GITHUB_", "GH_", "CHIRP_", "AWS_", "AZURE_", "GOOGLE_", "OPENAI_API_KEY")
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(prefixes)
+           and not k.upper().endswith(("_TOKEN", "_SECRET", "_PASSWORD", "_API_KEY"))}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
+
+
+def changed_files(repo: Path) -> tuple[list[str], list[str]]:
+    # Parsing git porcelain with -z supports paths with spaces, even renames.
+    raw = command(["git", "-C", str(repo), "status", "--porcelain=v1", "-z", "--untracked-files=all"])
+    paths, new_tests = [], []
+    entries = raw.split("\0")
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if not entry:
+            continue
+        code, name = entry[:2], entry[3:].replace("\\", "/")
+        if code in ("R ", " R", "C ", " C") or "D" in code or "U" in code:
+            raise ValueError("Rename, deletion or conflict is forbidden")
+        if ".." in Path(name).parts or name.startswith("/") or re.match(r"^[A-Za-z]:", name):
+            raise ValueError(f"Unsafe path: {name}")
+        if code == "??" and fnmatch.fnmatchcase(name, NEW_TEST_PATTERN):
+            if not re.fullmatch(r"tests/test_autonomy_[a-zA-Z0-9_]+\.py", name):
+                raise ValueError(f"Invalid test filename: {name}")
+            new_tests.append(name)
+        elif code not in (" M", "M ") or name not in MODIFIABLE:
+            raise ValueError(f"Change not allowlisted: {code} {name}")
+        paths.append(name)
+        if "R" in code or "C" in code:
+            i += 1
+    if not paths or not new_tests:
+        raise ValueError("Each change must include a new regression test and a production fix")
+    if len(paths) > MAX_CHANGED:
+        raise ValueError("Too many changed files")
+    command(["git", "-C", str(repo), "diff", "--check"])
+    counts = command(["git", "-C", str(repo), "diff", "--numstat"])
+    adds = dels = 0
+    for line in counts.splitlines():
+        a, d, _ = line.split("\t", 2)
+        if not a.isdecimal() or not d.isdecimal():
+            raise ValueError("Binary change rejected")
+        adds += int(a)
+        dels += int(d)
+    # New test files are untracked and absent from git diff --numstat.
+    for name in new_tests:
+        content = (repo / name).read_bytes()
+        if len(content) > 20_000 or b"\0" in content:
+            raise ValueError("New test is too large or binary")
+        adds += content.count(b"\n") + 1
+    if adds > MAX_ADDITIONS or dels > MAX_DELETIONS:
+        raise ValueError("Diff exceeds patch budget")
+    return sorted(paths), sorted(new_tests)
+
+
+def parse_plan(raw: str) -> dict:
+    try:
+        obj = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError("Planner did not produce valid JSON") from exc
+    if (not isinstance(obj, dict) or set(obj) != {"goal", "reason"}
+            or any(not isinstance(obj[k], str) or not 12 <= len(obj[k]) <= 300
+                   for k in ("goal", "reason"))):
+        raise ValueError("Invalid planner schema")
+    return obj
+
+
+def api(token: str, method: str, route: str, payload: dict | None = None) -> dict:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request("https://api.github.com/repos/" + TARGET + route,
+          data=data, method=method, headers={"Authorization": f"Bearer {token}",
+          "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+          "User-Agent": "batlab-autonomous-v1", "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as response:
+        return json.loads(response.read())
+
+
+def codex(repo: Path, prompt: str, output: Path, sandbox: str, timeout: int) -> str:
+    cli = shutil.which("codex")
+    if not cli:
+        raise RuntimeError("Codex CLI unavailable to the runner account")
+    command([cli, "exec", "--sandbox", sandbox, "--output-last-message", str(output), "-"],
+            cwd=repo, env=safe_env(), input_text=prompt, timeout=timeout)
+    return output.read_text(encoding="utf-8-sig").strip()
+
+
+def pytest(repo: Path, python: str, output: Path) -> None:
+    # Reuse existing .venv, no install / lock file changes / dataset path required.
+    result = subprocess.run([python, "-B", "-m", "pytest", "-q", "tests"], cwd=repo,
+                env=safe_env(), text=True, capture_output=True, encoding="utf-8",
+                errors="replace", timeout=900, check=False)
+    output.write_text(result.stdout[-40000:] + "\n" + result.stderr[-4000:], encoding="utf-8")
+    if result.returncode:
+        raise RuntimeError(f"pytest failed ({result.returncode})")
+
+
+def publish(repo: Path, token: str, branch: str, base_sha: str, goal: str,
+            files: list[str], summary: Path) -> str:
+    # PR authorizations require Contents R/W and Pull requests R/W on TARGET.
+    for path in files:
+        git(repo, "add", "--", path)
+    git(repo, "diff", "--cached", "--check")
+    git(repo, "-c", "user.name=batlab-autonomy", "-c",
+        "user.email=batlab-autonomy@users.noreply.github.com", "commit",
+        "-m", "fix: guarded autonomous maintenance")
+    head = git(repo, "rev-parse", "HEAD")
+    # The push token is exposed only to git push and the API client; never Codex/pytest.
+    # GIT_ASKPASS script in runner temp is deleted even on failure.
+    with tempfile.TemporaryDirectory(prefix="batlab-auth-") as directory:
+        helper = Path(directory) / "askpass.cmd"
+        helper.write_text('@echo off\r\necho %1 | findstr /I "Username" >nul\r\nif not errorlevel 1 (echo x-access-token& exit /b 0)\r\necho %BATLAB_PUSH_TOKEN%\r\n', encoding="ascii")
+        push_env = os.environ.copy()
+        push_env.update({"GIT_ASKPASS": str(helper), "GIT_TERMINAL_PROMPT": "0",
+                         "BATLAB_PUSH_TOKEN": token})
+        git(repo, "-c", "credential.helper=", "push", "origin", f"HEAD:refs/heads/{branch}", env=push_env)
+    pr = api(token, "POST", "/pulls", {"title": f"[autonomy] {goal[:100]}",
+           "body": "Automated maintenance only. Hard allowlist, new regression test and full pytest pass. "
+                   "No scientific criteria, corpus, labels or held-out test used. See runner logs.\n\n"
+                   + "Changed files: " + ", ".join(files), "head": branch, "base": TARGET_BRANCH})
+    number = pr["number"]
+    summary.write_text(json.dumps({"pr": pr["html_url"], "head": head,
+                                   "base": base_sha, "files": files}, indent=2), encoding="utf-8")
+    latest = api(token, "GET", f"/branches/{TARGET_BRANCH}")["commit"]["sha"]
+    if latest != base_sha:
+        raise RuntimeError(f"develop advanced: left PR #{number} open; will not merge stale code")
+    if pr["head"]["sha"] != head or pr["base"]["sha"] != base_sha:
+        raise RuntimeError("PR SHA mismatch; review required")
+    merged = api(token, "PUT", f"/pulls/{number}/merge",
+                 {"merge_method": "squash", "sha": head, "commit_title": "fix: guarded autonomous maintenance"})
+    if not merged.get("merged"):
+        raise RuntimeError(f"PR #{number} not merged")
+    return pr["html_url"]
+
+
+def run() -> int:
+    root = Path(__file__).resolve().parents[1]
+    config = json.loads((root / "control" / "autonomy-policy.json").read_text(encoding="utf-8"))
+    if set(config) != {"schema", "enabled", "max_cycles", "max_retries"} or config["schema"] != 1:
+        raise ValueError("Unexpected control policy")
+    if config["enabled"] is not True:
+        print("AUTONOMY_DISABLED: policy kill switch")
+        return 0
+    cycles, retries = config["max_cycles"], config["max_retries"]
+    if type(cycles) is not int or not 1 <= cycles <= MAX_CYCLES:
+        raise ValueError("max_cycles exceeds hard limit")
+    if type(retries) is not int or not 0 <= retries <= MAX_RETRIES:
+        raise ValueError("max_retries exceeds hard limit")
+    token = os.getenv("BATLAB_PUSH_TOKEN", "")
+    lab_path = Path(os.getenv("BATLAB_REPO_PATH", ""))
+    py = lab_path / ".venv" / "Scripts" / "python.exe"
+    if not token or not py.is_file():
+        raise RuntimeError("Missing BATLAB_PUSH_TOKEN or laboratory Python .venv")
+    if not shutil.which("codex"):
+        raise RuntimeError("Codex CLI must be installed for the runner account")
+    run_id = os.environ.get("GITHUB_RUN_ID", "manual")
+    if not re.fullmatch(r"\d+", run_id):
+        raise ValueError("Only GitHub Actions may publish")
+    base_dir = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir())) / f"batlab-autonomy-{run_id}"
+    base_dir.mkdir(parents=True, exist_ok=False)
+    summary_path = base_dir / "summary.json"
+    report = {"schema": 1, "run_id": run_id, "started_utc": datetime.now(timezone.utc).isoformat(),
+              "status": "running", "attempts": []}
+    deadline = time.monotonic() + MAX_MINUTES * 60
+    completed = []
+    try:
+        for index in range(1, cycles + 1):
+            if time.monotonic() >= deadline - 1200:
+                report["status"] = "time_budget_exhausted"
+                break
+            cycle_dir = base_dir / f"cycle-{index:02d}"
+            cycle_dir.mkdir()
+            repo = cycle_dir / "laboratory"
+            command(["git", "clone", "--quiet", "--depth", "1", "--branch", TARGET_BRANCH,
+                     "https://github.com/" + TARGET + ".git", str(repo)], timeout=180)
+            base_sha = git(repo, "rev-parse", "HEAD")
+            record = {"cycle": index, "base": base_sha, "status": "started"}
+            report["attempts"].append(record)
+            try:
+                pytest(repo, str(py), cycle_dir / "baseline-tests.log")
+                plan = parse_plan(codex(repo, """Read this source-only checkout. Propose ONE small, demonstrable MAINTENANCE bug fix in
+laboratory/local_campaign.py or laboratory/report.py, backed by a NEW test file named
+tests/test_autonomy_*.py. Do not modify scoring definitions, benchmarks, datasets,
+WAVs, annotations, scientific acceptance thresholds, or evaluation protocols.
+Do not propose work already completed. Previously completed goals: """
+                      + json.dumps(completed) + """\nReturn ONLY JSON with EXACT keys goal and reason (plain strings). If no safe
+useful task remains, choose the goal 'No further safe maintenance changes'.""",
+                      cycle_dir / "plan.json", "read-only", 240))
+                record["plan"] = plan
+                if "no further safe maintenance" in plan["goal"].lower():
+                    record["status"] = "no_more_safe_work"
+                    break
+                prompt = ("Fix the following narrow maintenance issue in this isolated source-only checkout: "
+                          + plan["goal"] + ". Reason: " + plan["reason"] + "\n"
+                          "Edit ONLY laboratory/local_campaign.py or laboratory/report.py, and CREATE at least "
+                          "one NEW test at tests/test_autonomy_*.py. Do not modify any existing test. "
+                          "No edits to evaluation metrics, scoring, dataset, manifest, labels, thresholds, "
+                          "calibration/test split, Git metadata, dependency files or CI. "
+                          "No network calls, package installs, git operations, or reading WAV/JSON. "
+                          "Do not change code solely to make tests pass. Keep patch tiny and precise.")
+                for attempt in range(retries + 1):
+                    try:
+                        codex(repo, prompt, cycle_dir / f"codex-{attempt}.md", "workspace-write", 720)
+                        if git(repo, "rev-parse", "HEAD") != base_sha:
+                            raise ValueError("Codex moved Git HEAD")
+                        files, _ = changed_files(repo)
+                        pytest(repo, str(py), cycle_dir / f"candidate-tests-{attempt}.log")
+                        record["files"] = files
+                        break
+                    except Exception as error:
+                        record["last_error"] = str(error)[:600]
+                        if attempt == retries or time.monotonic() > deadline - 900:
+                            raise
+                        prompt = ("Previous attempt failed with: " + str(error)[:600]
+                                  + ". Fix the bounded change; obey exactly the same file restrictions. "
+                                  "Do not weaken tests. No new dependencies or code outside the allowlist.")
+                if git(repo, "rev-parse", "HEAD") != base_sha:
+                    raise ValueError("HEAD changed after tests")
+                # Re-check AFTER running tests, which could have changed the filesystem.
+                files, _ = changed_files(repo)
+                if files != record["files"]:
+                    raise ValueError("File set changed during checks")
+                review_text = codex(repo,
+                    "Independent read-only review of the current diff. Check correctness, "
+                    "new regression coverage, safety, no modified scientific metrics, "
+                    "and scope laboratory/local_campaign.py or laboratory/report.py only. "
+                    "Never make any changes. Return ONLY JSON: "
+                    '{"approved": true or false, "reason": "concrete explanation"}. '
+                    "Reject if unsure or if this merely weakens quality gates.",
+                    cycle_dir / "review.json", "read-only", 240)
+                review = json.loads(review_text)
+                if (not isinstance(review, dict) or set(review) != {"approved", "reason"}
+                        or review["approved"] is not True
+                        or not isinstance(review["reason"], str)
+                        or not 12 <= len(review["reason"]) <= 600):
+                    raise ValueError("Independent review did not approve this change")
+                record["review"] = review["reason"]
+                branch = f"autonomy/maintenance-{run_id}-{index}"
+                pr_url = publish(repo, token, branch, base_sha, plan["goal"], files,
+                                 cycle_dir / "pr.json")
+                record.update({"status": "merged_develop", "pr": pr_url})
+                completed.append(plan["goal"])
+            except Exception as exc:
+                record.update({"status": "stopped_for_review", "error": str(exc)[:1200]})
+                report["status"] = "stopped_for_review"
+                break
+        else:
+            report["status"] = "max_cycles_reached"
+        if report["status"] == "running":
+            report["status"] = "completed"
+    finally:
+        report["finished_utc"] = datetime.now(timezone.utc).isoformat()
+        summary_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+        print("AUTONOMY_RESULT: " + json.dumps(report, ensure_ascii=False))
+        summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary_file:
+            with open(summary_file, "a", encoding="utf-8") as f:
+                f.write("## Bat Lab autonomous maintenance\n\n")
+                f.write(f"Status: **{report['status']}**. Cycles: {len(report['attempts'])}.\n\n")
+                for item in report["attempts"]:
+                    f.write(f"- Cycle {item['cycle']}: {item['status']} "
+                            f"{item.get('pr', '')} {item.get('error', '')[:250]}\n")
+    return 0 if report["status"] in ("completed", "max_cycles_reached", "time_budget_exhausted") else 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(run())
+    except Exception as exc:
+        print("AUTONOMY_FATAL:", str(exc), file=sys.stderr)
+        sys.exit(1)
