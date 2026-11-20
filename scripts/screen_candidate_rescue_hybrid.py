@@ -29,6 +29,25 @@ VARIANTS = {
 }
 BASELINE = "baseline_w1.33_nms20"
 TARGETS = ("w1.0_nms20", "w1.33_nms6")
+# Fixed, descriptive hypotheses selected from morphology. This is NOT a
+# deployed configuration. Each hypothesis keeps the exact baseline candidate
+# set and adds only extra peaks satisfying audio-only morphology.
+PROPOSALS = {
+    "nms6_height20k": [
+        ("w1.33_nms6", lambda p: float(p["height_hz"]) >= 20000)
+    ],
+    "nms6_height15k_peakpos025": [
+        ("w1.33_nms6", lambda p: float(p["height_hz"]) >= 15000
+         and float(p["peak_position_in_bbox"]) <= 0.25)
+    ],
+    "width1_freq100k": [
+        ("w1.0_nms20", lambda p: float(p["peak_freq_hz"]) >= 100000)
+    ],
+    "combined_height20_freq100k": [
+        ("w1.33_nms6", lambda p: float(p["height_hz"]) >= 20000),
+        ("w1.0_nms20", lambda p: float(p["peak_freq_hz"]) >= 100000),
+    ],
+}
 FEATURES = ("width_ms", "height_hz", "size", "slope_hz_per_ms",
             "peak_db", "peak_freq_hz", "peak_position_in_bbox")
 
@@ -148,6 +167,8 @@ def main():
     morph = defaultdict(list)
     morphology_rows = []
     delta = defaultdict(Counter)
+    hybrid_totals = defaultdict(Counter)
+    hybrid_changes = []
     annotation_cache = {}
     for name in sorted(selected):
         row = selected[name]
