@@ -233,14 +233,14 @@ def pytest_failure_diagnostic(output: str) -> str:
     lines = output.splitlines()
     relevant = [
         line.strip() for line in lines
-        if re.match(r"^(?:FAILED |ERROR |E\\s+|=+ .* (?:FAILURES|ERRORS)|"
+        if re.match(r"^(?:FAILED |ERROR |E\s+|=+ .* (?:FAILURES|ERRORS)|"
                     r".* (?:AssertionError|AttributeError|TypeError|ValueError):)", line.strip())
     ]
     if not relevant:
         relevant = [line.strip() for line in lines[-12:] if line.strip()]
     # Never forward arbitrary full pytest logs or absolute Windows user paths.
-    excerpt = "\\n".join(relevant[-12:])[:1600]
-    excerpt = re.sub(r"(?i)[A-Z]:[\\\\/](?:[^\\s\\\"']+)", "<local-path>", excerpt)
+    excerpt = "\n".join(relevant[-12:])[:1600]
+    excerpt = re.sub(r"(?i)[A-Z]:[/\\][^\s,:;]+", "<local-path>", excerpt)
     return excerpt or "No diagnostic detail emitted by pytest"
 
 
