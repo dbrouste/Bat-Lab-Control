@@ -21,7 +21,8 @@ def report():
                                "hashes_verified": True, "wav_count": 428},
             "include_reviewed_negatives": True, "scoring_protocol": "square_normals_v1",
             "geometric_tolerances_calibrated": False, "positive_annotations_exhaustive": False,
-            "dataset_fingerprint": "inputs-v1", "code_fingerprint": "location-dependent",
+            "dataset_fingerprint": "inputs-v1", "input_fingerprints": {"sample": "sha"},
+            "code_fingerprint": "location-dependent",
             "geometry_distance_unit": "kHz_eq", "geometry_time_scale_policy": "policy-v1",
             "geometry_matching_policy": "policy-v1", "options": {"geometry_mode": "square_normals_v1"},
         },
@@ -33,7 +34,9 @@ def report():
                                "full_pipeline_within_tolerance_fraction": 0.5}
                        for name, (count, matched) in audit.BY_SNR.items()},
         },
-        "details": [{} for _ in range(493)],
+        "details": [{"file": f"sample-{i}.wav", "chirp_id": str(i),
+                     "detector_matched": i < 401, "tracking_success": i < 401}
+                    for i in range(493)],
     }
 
 
