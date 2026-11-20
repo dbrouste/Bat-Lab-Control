@@ -57,7 +57,9 @@ def goal_family(plan: dict) -> str | None:
     if "no further safe maintenance" in goal:
         return None
     whole = goal + " " + plan["reason"].casefold()
-    atomic = any(re.search(pattern, goal) for pattern in (
+    # Codex may describe the technical replacement only in "reason" while
+    # phrasing "goal" as preserving an existing report on write failure.
+    atomic = any(re.search(pattern, whole) for pattern in (
         r"\batomic(?:ally|ity)?\b", r"\btemp(?:orary)?[-_ ]?file\b",
         r"\btempfile\b", r"\bos\.replace\b",
         r"\batomic[-_ ]?replace\b"))
