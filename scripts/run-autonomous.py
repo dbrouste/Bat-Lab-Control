@@ -155,7 +155,7 @@ def file_fingerprints(repo: Path, files: list[str]) -> dict[str, str]:
 def parse_plan(raw: str) -> dict:
     """Fail closed on invalid content, but accept one complete JSON code fence."""
     source = raw.strip()
-    fence = re.fullmatch(r"```(?:json)?\\s*([\\s\\S]*?)\\s*```", source,
+    fence = re.fullmatch(r"```(?:json)?\s*([\s\S]*?)\s*```", source,
                          re.IGNORECASE)
     if fence is not None:
         source = fence.group(1)
@@ -193,8 +193,8 @@ def plan_with_retry(repo: Path, prompt: str, cycle_dir: Path,
                 raise ValueError("Planner failed strict schema after "
                                  f"{MAX_PLANNER_ATTEMPTS} attempts: {str(error)}") from error
             prompt += (
-                "\\nYour last reply was rejected: " + str(error)
-                + "\\nReply with ONE short JSON object ONLY, no commentary, "
+                "\nYour last reply was rejected: " + str(error)
+                + "\nReply with ONE short JSON object ONLY, no commentary, "
                 'with exactly two string properties: {"goal": "A specific safe '
                 'maintenance fix in 25..180 characters", "reason": '
                 '"A concrete technical justification in 25..180 characters"}. '
