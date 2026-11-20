@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "hybrid-review-queue",
+  "note": "Generate local human-review CSV for exact 22 newly matched annotated chirps plus 13 extra reviewed-negative candidates from frozen calibration; no changes to originals, not an analyser import bundle."
+}
