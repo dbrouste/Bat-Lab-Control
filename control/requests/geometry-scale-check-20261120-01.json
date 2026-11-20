@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "geometry-scale-check",
+  "note": "Verify continuous square normal time-scale transition on pinned branch e737abb, excluding known ordered-intersections failures; no real WAV."
+}
