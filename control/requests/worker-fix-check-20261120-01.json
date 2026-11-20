@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "worker-fix-check",
+  "note": "Verify worker failure partial metrics fix branch, pinned SHA ec7f1b9: worker regression + nongeometry suite. No dataset writes."
+}
