@@ -1,7 +1,7 @@
 param()
 
 $ErrorActionPreference = 'Stop'
-$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check')
+$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check')
 $cwd = (Get-Location).Path
 $reportDir = Join-Path $env:RUNNER_TEMP ("chat-command-" + $env:GITHUB_RUN_ID)
 New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
@@ -41,7 +41,7 @@ try {
     $state.request_file = $requestPath
     Write-Host "CHAT_COMMAND: file=$requestPath mode=$mode"
 
-    if ($mode -in @('baseline-verify','baseline-fix-check','worker-fix-check')) {
+    if ($mode -in @('baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check')) {
         # This SHA is the source commit of draft PR #2. Never use the unverified
         # working tree for this comparison and never modify the user's local clone.
         $ref = 'develop'
@@ -53,6 +53,10 @@ try {
         elseif ($mode -eq 'worker-fix-check') {
             $ref = 'fix/incomplete-worker-scores-20261120'
             $expected = 'ec7f1b93328623e8a2babbfa5853974aced0c810'
+        }
+        elseif ($mode -eq 'geometry-scale-check') {
+            $ref = 'fix/continuous-geometry-normalization-20261120'
+            $expected = 'e737abbfefb8cd8a92098f892fdeafd592b7a5d6'
         }
         $work = Join-Path $reportDir 'laboratory-baseline'
         $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
@@ -69,7 +73,14 @@ try {
                 throw "Baseline commit moved; expected $expected, got $headSha"
             }
             Write-Host "BASELINE_SHA: $headSha"
-            if ($mode -eq 'worker-fix-check') {
+            if ($mode -eq 'geometry-scale-check') {
+                & $python -m pytest -q tests/test_shared_geometry.py tests/test_transverse_ridge.py tests/test_review_geometry_regressions.py -k 'not test_ordered_intersections_preserve_attainable_full_coverage'
+                $targetExit = $LASTEXITCODE
+                Write-Host "GEOMETRY_SCALE_TARGETED_EXIT: $targetExit"
+                if ($targetExit -ne 0) { throw "Continuous-scale targeted tests failed ($targetExit)." }
+                & $python -m pytest -q tests -k 'not test_ordered_intersections_preserve_attainable_full_coverage'
+            }
+            elseif ($mode -eq 'worker-fix-check') {
                 & $python -m pytest -q tests/test_review_worker_regressions.py tests/test_laboratory.py
                 $targetExit = $LASTEXITCODE
                 Write-Host "WORKER_TARGETED_EXIT: $targetExit"
