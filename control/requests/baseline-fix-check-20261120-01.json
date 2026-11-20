@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "baseline-fix-check",
+  "note": "Run all local_campaign unit tests on exact isolated test-fix PR #3 head 9f1ca2b, without WAV datasets."
+}
