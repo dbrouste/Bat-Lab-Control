@@ -145,6 +145,9 @@ def main():
     variants = {n: Counter() for n in VARIANTS}
     changes = []
     checked_files = 0
+    morph = defaultdict(list)
+    morphology_rows = []
+    delta = defaultdict(Counter)
     annotation_cache = {}
     for name in sorted(selected):
         row = selected[name]
@@ -195,6 +198,7 @@ def main():
             and -1500.0 <= float(c["slope_hz_per_ms"]) < 0.0
         ]
         maps = {}
+        candidates_by_variant = {}
         for label, (width, nms) in VARIANTS.items():
             general = [c for c in common_general
                        if float(c["width_ms"]) >= width]
@@ -203,6 +207,7 @@ def main():
                 candidates, manual, geometry_mode="square_normals_v1")
             mapped = {j: i for i, j in associations}
             maps[label] = mapped
+            candidates_by_variant[label] = candidates
             current = variants[label]
             current["files"] += 1
             current["negative_wavs"] += int(negative)
@@ -224,6 +229,62 @@ def main():
                         raise ValueError("Default matcher candidate indices differ")
 
         base = maps[BASELINE]
+        baseline_candidates = candidates_by_variant[BASELINE]
+        baseline_ids = {identity(z) for z in baseline_candidates}
+        if len(baseline_ids) != len(baseline_candidates):
+            raise ValueError("Baseline candidate identities are not unique")
+        for i, z in enumerate(baseline_candidates):
+            if negative:
+                morph["baseline|negative_candidates"].append(features(z))
+            elif i in set(base.values()):
+                morph["baseline|matched_positive_candidates"].append(features(z))
+        for label in TARGETS:
+            alternate = candidates_by_variant[label]
+            alt_ids = {identity(z) for z in alternate}
+            if len(alt_ids) != len(alternate):
+                raise ValueError("Variant candidate identities are not unique")
+            added_ids = alt_ids - baseline_ids
+            removed_ids = baseline_ids - alt_ids
+            name_suffix = "negative" if negative else "positive"
+            delta[label]["added_candidates_" + name_suffix] += len(added_ids)
+            delta[label]["removed_candidates_" + name_suffix] += len(removed_ids)
+            if len(alternate) != len(baseline_candidates) + len(added_ids) - len(removed_ids):
+                raise ValueError("Candidate identity delta inconsistent with counts")
+            if negative:
+                for z in alternate:
+                    if identity(z) not in added_ids:
+                        continue
+                    attr = features(z)
+                    morph[label + "|added_negative"].append(attr)
+                    morphology_rows.append({
+                        "variant": label, "cohort": "additional_no_chirp_candidate",
+                        "dataset_wav": name, "original_wav": row.get("source_wav", ""),
+                        "original_json": row.get("source_json", ""),
+                        "chirp_id": "", "snr_db": "",
+                        "detector_branch": z.get("detector_branch"),
+                        "time_mid_s": round(float(z["time_mid"]), 9),
+                        **attr,
+                    })
+            else:
+                for ref_idx, peak_idx in maps[label].items():
+                    if ref_idx in base:
+                        continue
+                    z = alternate[peak_idx]
+                    attr = features(z)
+                    morph[label + "|recovered_positive"].append(attr)
+                    delta[label]["recovered_positive"] += 1
+                    delta[label]["recovered_from_new_candidates"] += int(
+                        identity(z) in added_ids)
+                    morphology_rows.append({
+                        "variant": label, "cohort": "recovered_annotated_positive",
+                        "dataset_wav": name, "original_wav": row.get("source_wav", ""),
+                        "original_json": row.get("source_json", ""),
+                        "chirp_id": str(reference[ref_idx].get("chirp_id")),
+                        "snr_db": reference[ref_idx].get("snr_max_db"),
+                        "detector_branch": z.get("detector_branch"),
+                        "time_mid_s": round(float(z["time_mid"]), 9),
+                        **attr,
+                    })
         for label in VARIANTS:
             if label == BASELINE:
                 continue
