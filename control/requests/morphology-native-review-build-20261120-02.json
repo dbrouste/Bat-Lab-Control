@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "morphology-native-review-build",
+  "note": "Retry native morphology import using headless importer contract tests without PySide6; create isolated 35 case review bundle and verify with real importer on runner."
+}
