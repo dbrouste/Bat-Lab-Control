@@ -254,6 +254,57 @@ def main():
         baseline_ids = {identity(z) for z in baseline_candidates}
         if len(baseline_ids) != len(baseline_candidates):
             raise ValueError("Baseline candidate identities are not unique")
+
+        for proposal_name, sources in PROPOSALS.items():
+            seen = set(baseline_ids)
+            extras = []
+            for source_name, filter_func in sources:
+                for cand in candidates_by_variant[source_name]:
+                    key = identity(cand)
+                    if key in seen or not filter_func(cand):
+                        continue
+                    seen.add(key)
+                    extras.append(cand)
+            rescues = list(baseline_candidates) + extras
+            assignment = match_candidates(
+                rescues, manual, geometry_mode="square_normals_v1")
+            alternative = {ref: idx for idx, ref in assignment}
+            scores = hybrid_totals[proposal_name]
+            scores["files"] += 1
+            if negative:
+                scores["negative_wavs"] += 1
+                scores["negative_candidates"] += len(rescues)
+                scores["negative_alert_wavs"] += int(bool(rescues))
+                scores["added_negative_candidates"] += len(extras)
+            else:
+                scores["positive_wavs"] += 1
+                scores["positive_candidates"] += len(rescues)
+                scores["added_positive_candidates"] += len(extras)
+                scores["matched"] += len(assignment)
+                for j in alternative:
+                    scores["matched_" + snr_group(reference[j].get("snr_max_db"))] += 1
+                for j in sorted(set(alternative) ^ set(base)):
+                    detail = reference[j]
+                    group = snr_group(detail.get("snr_max_db"))
+                    change = "recovered" if j in alternative else "lost"
+                    scores[change + "_" + group] += 1
+                    hybrid_changes.append({
+                        "proposal": proposal_name,
+                        "change": change,
+                        "dataset_wav": name,
+                        "original_wav": row.get("source_wav", ""),
+                        "original_json": row.get("source_json", ""),
+                        "chirp_id": detail.get("chirp_id"),
+                        "snr_db": detail.get("snr_max_db"),
+                        "snr_group": group,
+                        "review_decision": "pending",
+                    })
+                scores["existing_ref_candidate_switched"] += sum(
+                    identity(rescues[alternative[j]]) !=
+                    identity(baseline_candidates[base[j]])
+                    for j in set(alternative) & set(base)
+                )
+
         for i, z in enumerate(baseline_candidates):
             if negative:
                 morph["baseline|negative_candidates"].append(features(z))
