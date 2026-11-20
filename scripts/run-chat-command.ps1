@@ -1,7 +1,7 @@
 param()
 
 $ErrorActionPreference = 'Stop'
-$allowed = @('smoke','geometry','all','codex-review','baseline-verify')
+$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check')
 $cwd = (Get-Location).Path
 $reportDir = Join-Path $env:RUNNER_TEMP ("chat-command-" + $env:GITHUB_RUN_ID)
 New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
@@ -41,16 +41,21 @@ try {
     $state.request_file = $requestPath
     Write-Host "CHAT_COMMAND: file=$requestPath mode=$mode"
 
-    if ($mode -eq 'baseline-verify') {
+    if ($mode -eq 'baseline-verify' -or $mode -eq 'baseline-fix-check') {
         # This SHA is the source commit of draft PR #2. Never use the unverified
         # working tree for this comparison and never modify the user's local clone.
+        $ref = 'develop'
         $expected = '91f4922757c381418011ffe4a89b021778f5c846'
+        if ($mode -eq 'baseline-fix-check') {
+            $ref = 'fix/local-campaign-test-expectation-20261120'
+            $expected = '9f1ca2b6eada91ce751bbe71df5a735639bcdd92'
+        }
         $work = Join-Path $reportDir 'laboratory-baseline'
         $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
         if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
             throw 'Existing lab venv is missing.'
         }
-        & git clone --quiet --depth 1 --no-tags --branch develop 'https://github.com/dbrouste/Bat-Chirp-Laboratory.git' $work
+        & git clone --quiet --depth 1 --no-tags --branch $ref 'https://github.com/dbrouste/Bat-Chirp-Laboratory.git' $work
         if ($LASTEXITCODE -ne 0) { throw 'Failed to clone baseline source.' }
         Push-Location -LiteralPath $work
         try {
@@ -60,7 +65,11 @@ try {
                 throw "Baseline commit moved; expected $expected, got $headSha"
             }
             Write-Host "BASELINE_SHA: $headSha"
-            & $python -m pytest -q 'tests/test_local_campaign.py::test_threshold_sweep_reuses_scores_without_reanalysis'
+            if ($mode -eq 'baseline-fix-check') {
+                & $python -m pytest -q tests/test_local_campaign.py
+            } else {
+                & $python -m pytest -q 'tests/test_local_campaign.py::test_threshold_sweep_reuses_scores_without_reanalysis'
+            }
             $state.test_exit_code = $LASTEXITCODE
             if ($LASTEXITCODE -eq 0) {
                 $state.status = 'baseline-test-passed'
