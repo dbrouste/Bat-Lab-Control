@@ -48,6 +48,8 @@ class CandidateReviewRejected(ValueError):
 def blocked_goal_reason(plan: dict, rejected_goals: list[str]) -> str | None:
     """Block known-incompatible experiments and exact rejected goals."""
     goal = plan["goal"].casefold().strip()
+    if "no further safe maintenance" in goal:
+        return None  # Respect explicit abstention; do not force unsafe work.
     rationale = plan["reason"].casefold()
     if goal in {value.casefold().strip() for value in rejected_goals}:
         return "The same proposal was already rejected earlier in this run"
