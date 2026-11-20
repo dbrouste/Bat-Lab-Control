@@ -56,7 +56,7 @@ try {
         }
         elseif ($mode -eq 'geometry-scale-check') {
             $ref = 'fix/continuous-geometry-normalization-20261120'
-            $expected = 'e737abbfefb8cd8a92098f892fdeafd592b7a5d6'
+            $expected = '96dea7e7b1ba8a217a5b6c599db6ef8636653223'
         }
         $work = Join-Path $reportDir 'laboratory-baseline'
         $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
