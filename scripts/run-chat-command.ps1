@@ -1,7 +1,7 @@
 param()
 
 $ErrorActionPreference = 'Stop'
-$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check','geometry-develop-check','geometry-compare-pilot','geometry-compare-full','triage-missed-calibration','replay-missed-candidates','matcher-threshold-sensitivity')
+$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check','geometry-develop-check','geometry-compare-pilot','geometry-compare-full','triage-missed-calibration','replay-missed-candidates','matcher-threshold-sensitivity','high-snr-stage-audit')
 $cwd = (Get-Location).Path
 $reportDir = Join-Path $env:RUNNER_TEMP ("chat-command-" + $env:GITHUB_RUN_ID)
 New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
@@ -41,7 +41,7 @@ try {
     $state.request_file = $requestPath
     Write-Host "CHAT_COMMAND: file=$requestPath mode=$mode"
 
-    if ($mode -in @('replay-missed-candidates','matcher-threshold-sensitivity')) {
+    if ($mode -in @('replay-missed-candidates','matcher-threshold-sensitivity','high-snr-stage-audit')) {
         $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
         $toolbox = Split-Path -Parent $env:BATLAB_REPO_PATH
         $dataRoot = Join-Path (Split-Path -Parent $toolbox) 'Python-data'
@@ -50,6 +50,9 @@ try {
         $output = Join-Path $dataRoot 'lab-geometry-comparisons\run-44668877700\candidate-gates-v1'
         if ($mode -eq 'matcher-threshold-sensitivity') {
             $output = Join-Path $dataRoot 'lab-geometry-comparisons\run-44668877700\candidate-gates-sensitivity-v1'
+        }
+        if ($mode -eq 'high-snr-stage-audit') {
+            $output = Join-Path $dataRoot 'lab-geometry-comparisons\run-44668877700\high-snr-stage-audit-v1'
         }
         $processing = Join-Path $toolbox 'bat_full_spectrum_processing'
         if (-not (Test-Path $source -PathType Leaf)) { throw 'Pinned calibration report missing' }
@@ -74,6 +77,7 @@ try {
 
         $extra = @()
         if ($mode -eq 'matcher-threshold-sensitivity') { $extra += '--sensitivity' }
+        if ($mode -eq 'high-snr-stage-audit') { $extra += '--stage-audit' }
         & $python -B (Join-Path $cwd 'scripts\replay_missed_candidates.py') --report $source --dataset $dataset --lab $lab --processing $detector --output $output @extra
         $state.test_exit_code = $LASTEXITCODE
         if ($LASTEXITCODE -ne 0) { throw "Exact candidate replay failed ($LASTEXITCODE)" }
