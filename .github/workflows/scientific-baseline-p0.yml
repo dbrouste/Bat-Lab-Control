@@ -23,6 +23,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 2
 
       - name: Validate request and compare pinned benchmark
         shell: powershell
@@ -44,6 +45,8 @@ jobs:
           }
           $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
           if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Lab Python missing' }
+          & $python -B -m unittest discover -s tests -p test_p0_scientific_baseline.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P0 verifier self-tests failed' }
           $toolbox = Split-Path -Parent $env:BATLAB_REPO_PATH
           $dataRoot = Join-Path (Split-Path -Parent $toolbox) 'Python-data'
           $dataset = Join-Path $dataRoot 'dataset-v1'
@@ -65,7 +68,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Lab checkout failed' }
           & git -C $lab checkout --quiet --detach $labSha
           if ($LASTEXITCODE -ne 0 -or (& git -C $lab rev-parse HEAD).Trim() -ne $labSha) { throw 'Pinned lab SHA unavailable' }
-          & git clone --quiet --no-tags (Join-Path $toolbox 'bat_full_spectrum_processing') $detector
+          & git clone --quiet --no-tags 'https://github.com/dbrouste/bat_full_spectrum_processing.git' $detector
           if ($LASTEXITCODE -ne 0) { throw 'Detector snapshot failed' }
           & git -C $detector checkout --quiet --detach $detectorSha
           if ($LASTEXITCODE -ne 0 -or (& git -C $detector rev-parse HEAD).Trim() -ne $detectorSha) { throw 'Pinned detector SHA unavailable' }
