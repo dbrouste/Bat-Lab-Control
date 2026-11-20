@@ -53,7 +53,7 @@ try {
         if (-not (Test-Path $queue -PathType Leaf)) { throw 'Pinned human review queue is missing' }
         if (-not (Test-Path (Join-Path $dataset 'manifest.csv') -PathType Leaf)) { throw 'Frozen dataset manifest missing' }
         if (Test-Path $output) { throw 'Refuse to overwrite an existing native review project' }
-        $analyserSha = 'fddc9c43a772e671b2f11e31336cf5f9a7b19e8a'
+        $analyserSha = 'b35a5cc7b13fbe5b54529a29a49c8ad21b214690'
         $work = Join-Path $env:RUNNER_TEMP "batlab-morphology-review-$env:GITHUB_RUN_ID"
         New-Item -ItemType Directory -Force -Path $work | Out-Null
         $analyser = Join-Path $work 'analyser'
