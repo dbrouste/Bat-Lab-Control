@@ -19,12 +19,34 @@ n'élargit jamais la limite de 5 cycles appliquée par `run-autonomous.py`.
 
 Une proposition rejetée, un arrêt pour absence d'idée sûre, un défaut de
 baseline ou un échec de workflow **bloque la promotion au lot suivant**.
+
+## Quarantaine des propositions incompatibles
+
+Après la campagne du 20 novembre, trois tentatives d'écriture atomique de
+`campaign_summary.json` ont échoué sur le test existant
+`tests/test_autonomy_report_iterables.py` avec `KeyError`.
+Cette famille précise de modifications par fichier temporaire / remplacement
+atomique est maintenant bloquée au planificateur, y compris les formulations
+« atomic », « atomically », « temporary file » et « tempfile ».
+L'écriture HTML atomique demeure également en quarantaine.
+
+Un filtre conservateur de mots-clés normalisés évite de reproposer durant
+une même campagne une correction déjà rejetée sous un autre ordre de mots.
+Les corrections indépendantes (validation CSV, décalage d'écriture du résumé
+après le CSV, affichage HTML, etc.) restent permises. Aucune assertion
+des tests existants n'est supprimée, ignorée ou assouplie.
+
+La campagne conserve ses garde-fous stricts : pour passer à un autre lot,
+elle doit obtenir 5/5 fusions valides. Si la recherche ne produit plus
+d'améliorations sûres, le contrôleur s'arrête plutôt que d'inventer
+une modification pour atteindre le quota.
 Aucun contrôle scientifique ou de sécurité n'est assoupli pour atteindre
 le nombre demandé.
 
 ## Déclenchement unique et vérifiable
 
-Le workflow `autonomy-campaign.yml` est lancé soit manuellement
+Le workflow `autonomy-campaign.yml` (plafond global de 420 minutes,
+chaque lot restant limité à 120 minutes) est lancé soit manuellement
 (`workflow_dispatch` avec `staged=true`), soit par l'ajout d'un nouveau
 fichier JSON sous `control/campaign-requests/` sur la branche `main`
 du dépôt privé. La seconde voie active la campagne `trial-5`,

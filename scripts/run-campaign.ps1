@@ -53,9 +53,10 @@ function Invoke-AutonomyBatch {
     if (Test-Path -LiteralPath $stderr) {
         Get-Content -LiteralPath $stderr | ForEach-Object { Write-Host $_ }
     }
-    if ($process.ExitCode -ne 0) {
-        throw "AUTONOMY_CAMPAIGN_FAILED: $Name controller exited $($process.ExitCode); no further batches will run."
-    }
+    # Some Windows PowerShell Start-Process handles expose a null ExitCode
+    # despite a completed child. Always decode the structured report before
+    # deciding whether this batch is eligible for promotion.
+    $exitCode = $process.ExitCode
     $resultLines = @(Get-Content -LiteralPath $stdout | Where-Object { $_.StartsWith('AUTONOMY_RESULT: ') })
     if ($resultLines.Count -ne 1) {
         throw "AUTONOMY_CAMPAIGN_FAILED: $Name missing or duplicate structured result."
@@ -68,6 +69,12 @@ function Invoke-AutonomyBatch {
     $rejected = [int]$payload.rejected_cycles
     $count = @($payload.attempts).Count
     Write-Host "AUTONOMY_CAMPAIGN_RESULT: batch=$Name status=$($payload.status) merged=$merged rejected=$rejected attempted=$count"
+    if ($null -ne $exitCode -and $exitCode -ne 0) {
+        throw "AUTONOMY_CAMPAIGN_FAILED: $Name controller returned code $exitCode; no further batches will run."
+    }
+    if ($null -eq $exitCode) {
+        Write-Host "AUTONOMY_CAMPAIGN_NOTE: $Name child exit code unavailable; strict structured 5/5 result required."
+    }
     if ($env:GITHUB_STEP_SUMMARY) {
         Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ("- " + $Name + ": " + $payload.status + ", merged=" + $merged + ", rejected=" + $rejected + ", attempts=" + $count + ".")
     }

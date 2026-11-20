@@ -45,24 +45,80 @@ class CandidateReviewRejected(ValueError):
     """Independent reviewer rejected a candidate; do not publish."""
 
 
-def blocked_goal_reason(plan: dict, rejected_goals: list[str]) -> str | None:
-    """Block known-incompatible experiments and exact rejected goals."""
+def goal_family(plan: dict) -> str | None:
+    """Classify known incompatible output changes across word-order variants.
+
+    Reject only the specific proposed atomic *file replacement* families:
+    pre-existing regression tests intercept the original Path.write_text call
+    and intentionally do not create real files. Do not ban unrelated ordering,
+    validation, escaping, or generator fixes involving these report files.
+    """
     goal = plan["goal"].casefold().strip()
     if "no further safe maintenance" in goal:
-        return None  # Respect explicit abstention; do not force unsafe work.
-    rationale = plan["reason"].casefold()
-    if goal in {value.casefold().strip() for value in rejected_goals}:
-        return "The same proposal was already rejected earlier in this run"
-    whole = goal + " " + rationale
-    # The existing worker tests intercept Path.write_text and never create
-    # real files. Temporary-file + os.replace HTML rewrites break this fixture.
-    # Do not bypass those tests or silently change their scientific contracts.
-    if (("html" in whole or "write_html" in whole)
-            and any(term in whole for term in (
-                "atomic", "temporary-file", "temporary file",
-                "temp file", "partial-write", "truncat", "os.replace"))):
+        return None
+    whole = goal + " " + plan["reason"].casefold()
+    atomic = any(re.search(pattern, goal) for pattern in (
+        r"\batomic(?:ally|ity)?\b", r"\btemp(?:orary)?[-_ ]?file\b",
+        r"\btempfile\b", r"\bos\.replace\b",
+        r"\batomic[-_ ]?replace\b"))
+    if not atomic:
+        return None
+    # The target file must be named by the proposed goal, not merely listed
+    # in an unrelated reason. This avoids blocking independent report fixes.
+    if (any(name in goal for name in (
+            "campaign_summary.json", "campaign summary", "summary json",
+            "json summary", "summary file"))
+            and any(term in whole for term in ("save_reports", "local_campaign",
+                                              "campaign_summary.json", "campaign summary"))):
+        return "json_summary_atomic_replace"
+    if ("html" in goal or "write_html" in goal) and any(
+            term in whole for term in ("report.py", "write_html", "html report",
+                                       "html", "report file")):
+        return "html_report_atomic_replace"
+    return None
+
+
+def normalized_goal_tokens(goal: str) -> set[str]:
+    """Stable light normalization for repeated proposals with reordered words."""
+    words = re.findall(r"[a-z0-9_]+", goal.casefold())
+    synonyms = {"atomically": "atomic", "atomicity": "atomic",
+                "writing": "write", "writes": "write", "written": "write",
+                "replacing": "replace", "replacement": "replace",
+                "files": "file", "reports": "report",
+                "failed": "fail", "failure": "fail",
+                "errors": "error", "exceptions": "exception"}
+    stop = {"the", "a", "an", "in", "on", "of", "at", "to", "for",
+            "with", "and", "from", "after", "before", "that", "by",
+            "make", "ensure", "fix", "add", "new", "tests", "test",
+            "regression", "covering", "using", "via", "so", "when",
+            "laboratory", "py"}
+    return {synonyms.get(word, word) for word in words if word not in stop
+            and not word.startswith("test_autonomy_")}
+
+
+def equivalent_rejected_goal(goal: str, past_goal: str) -> bool:
+    """Conservative same-purpose filter; never equate short vague proposals."""
+    a, b = normalized_goal_tokens(goal), normalized_goal_tokens(past_goal)
+    return bool(a and b and (a == b or (
+        len(a & b) >= 4 and len(a & b) / len(a | b) >= 0.72)))
+
+
+def blocked_goal_reason(plan: dict, rejected_goals: list[str]) -> str | None:
+    """Block incompatible file-write families and near-duplicate rejected goals."""
+    goal = plan["goal"].casefold().strip()
+    if "no further safe maintenance" in goal:
+        return None
+    family = goal_family(plan)
+    if family == "html_report_atomic_replace":
         return ("HTML atomic replacement is quarantined until the in-memory "
                 "worker report regression fixtures are reviewed")
+    if family == "json_summary_atomic_replace":
+        return ("JSON campaign-summary atomic replacement is quarantined until "
+                "tests/test_autonomy_report_iterables.py supports temporary "
+                "file creation/replacement")
+    if any(equivalent_rejected_goal(plan["goal"], value)
+           for value in rejected_goals):
+        return "A semantically equivalent proposal was already rejected in this run"
     return None
 
 

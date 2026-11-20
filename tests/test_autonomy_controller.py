@@ -271,6 +271,77 @@ class GuardTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         autonomy.validated_batch()
 
+    def test_quarantine_json_summary_atomic_variants(self):
+        variants = (
+            "Make save_reports atomically replace campaign_summary.json",
+            "Atomically replace campaign_summary.json in save_reports",
+            "Write campaign summary JSON using a temporary file in save_reports",
+            "Replace the summary JSON file via a tempfile in local_campaign",
+        )
+        for goal in variants:
+            with self.subTest(goal=goal):
+                plan = {"goal": goal,
+                        "reason": "Prevent truncated report after failed writes"}
+                self.assertEqual(autonomy.goal_family(plan),
+                                 "json_summary_atomic_replace")
+                self.assertIn("quarantined",
+                              autonomy.blocked_goal_reason(plan, []))
+
+    def test_quarantine_does_not_block_independent_summary_fixes(self):
+        allowed = (
+            "Defer summary writing until after CSV export succeeds",
+            "Validate CSV row fields before writing campaign_summary.json",
+            "Preserve an existing campaign summary on CSV write failure",
+            "Fix HTML hover escaping in report.py",
+        )
+        for goal in allowed:
+            with self.subTest(goal=goal):
+                self.assertIsNone(autonomy.blocked_goal_reason(
+                    {"goal": goal, "reason": "Avoid inconsistency after CSV failure"},
+                    []))
+
+    def test_normalized_rejected_goal_blocks_rewordings(self):
+        old = "Fix cleanup of temporary report files on failed export"
+        new = "Correct failed export cleanup of temporary report files"
+        self.assertTrue(autonomy.equivalent_rejected_goal(new, old))
+        self.assertIn("semantically equivalent",
+            autonomy.blocked_goal_reason(
+                {"goal": new, "reason": "Preserve report after failure"}, [old]))
+        self.assertFalse(autonomy.equivalent_rejected_goal(
+            "Validate CSV fieldnames before writing reports", old))
+
+    def test_quarantine_retry_selects_new_goal(self):
+        blocked = {
+            "goal": "Make save_reports atomically replace campaign_summary.json",
+            "reason": "Current direct write can truncate report on failure",
+        }
+        valid = {
+            "goal": "Validate CSV headers before report generation",
+            "reason": "Invalid headers can corrupt a previously completed report",
+        }
+        record = {}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                autonomy, "codex", side_effect=[json.dumps(blocked), json.dumps(valid)]
+                ) as mock_codex:
+            actual = autonomy.plan_with_retry(Path(tmp), "plan safe maintenance",
+                                               Path(tmp), record, [])
+            self.assertEqual(actual, valid)
+            self.assertEqual(record["planner_attempts"], 2)
+            self.assertEqual(len(record["planner_blocked_reasons"]), 1)
+            self.assertEqual(mock_codex.call_count, 2)
+
+    def test_quarantine_exhaustion_preserves_fail_closed_behavior(self):
+        blocked = json.dumps({
+            "goal": "Atomically replace campaign_summary.json in save_reports",
+            "reason": "Failure may leave a truncated report",
+        })
+        record = {}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                autonomy, "codex", return_value=blocked) as mock_codex:
+            with self.assertRaisesRegex(ValueError, "exhausted safe alternatives"):
+                autonomy.plan_with_retry(Path(tmp), "safe plan", Path(tmp), record, [])
+            self.assertEqual(mock_codex.call_count, 3)
+
     def test_configuration_cannot_increase_code_scope(self):
         self.assertNotIn("laboratory/transverse_ridge.py", autonomy.MODIFIABLE)
         self.assertNotIn("laboratory/dataset.py", autonomy.MODIFIABLE)
