@@ -87,6 +87,17 @@ répertoire temporaire local du runner (aucun artefact GitHub, compte tenu
 de la limite de stockage). Les runs suivants relisent `develop` :
 ils ne modifient pas silencieusement un patch refusé.
 
+## Robustesse du planificateur
+
+Si le modèle renvoie un plan mal formé, le contrôleur **ne développe rien**
+sur la base de cette réponse. Il lui redemande au maximum deux fois un
+JSON conforme (champs `goal` et `reason`, texte court). Une réponse
+entièrement enveloppée dans un bloc `json` est également acceptée.
+Les erreurs de format sont indiquées dans les logs sous
+`AUTONOMY_PLANNER_RETRY_N`, et le rapport enregistre
+`planner_format_errors` ainsi que `planner_attempts`. Après trois
+réponses invalides, le cycle reste bloqué et aucune fusion ne se produit.
+
 ## Limites de la V1
 
 L'agent ne pilote pas encore la recherche d'harmoniques, la suppression
