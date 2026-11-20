@@ -124,7 +124,7 @@ def compare(reference: dict, replay: dict) -> dict:
     report_invariants(reference, "reference")
     report_invariants(replay, "replay")
     mr, mp = reference["metadata"], replay["metadata"]
-    for key in ("dataset_fingerprint", "code_fingerprint", "scoring_protocol",
+    for key in ("dataset_fingerprint", "input_fingerprints", "scoring_protocol",
                 "geometry_distance_unit", "geometry_time_scale_policy",
                 "geometry_matching_policy", "options"):
         require(mr[key] == mp[key], f"reference/replay {key} changed")
@@ -138,11 +138,34 @@ def compare(reference: dict, replay: dict) -> dict:
                        "full_pipeline_within_tolerance_fraction"):
             require(same(a.get(metric), b.get(metric)),
                     f"nonreproducible {key}.{metric}")
+    # Aggregate equality alone can mask per-reference swaps. Compare selected
+    # scientific fields by stable reference ID while excluding timing metadata.
+    def keyed_details(data):
+        entries = {}
+        for item in data["details"]:
+            key = (item["file"], str(item["chirp_id"]))
+            require(key not in entries, "duplicate chirp identity in benchmark")
+            entries[key] = item
+        return entries
+    original = keyed_details(reference)
+    observed = keyed_details(replay)
+    require(original.keys() == observed.keys(), "reference identity set changed")
+    details_fields = ("detector_matched", "tracking_success",
+                      "start_error_ms", "end_error_ms",
+                      "mean_geometric_error_khz_eq",
+                      "geometric_coverage_fraction",
+                      "within_snr_tolerance_fraction", "candidate_index")
+    for key in original:
+        for field in details_fields:
+            if field in original[key] or field in observed[key]:
+                require(same(original[key].get(field), observed[key].get(field)),
+                        "nonreproducible per-chirp metric: " + field)
     for key in NEGATIVE:
         require(reference["totals"]["reviewed_no_chirp"][key] ==
                 replay["totals"]["reviewed_no_chirp"][key],
                 f"nonreproducible negative metric: {key}")
-    return {"matched_references": replay["totals"]["matched"],
+    return {"code_fingerprint_note": "Source SHA pinned; legacy code_fingerprint includes absolute paths and is not cross-run comparable",
+            "matched_references": replay["totals"]["matched"],
             "annotated_references": replay["totals"]["annotated"],
             "negative_candidates": replay["totals"]["reviewed_no_chirp"]["candidate_alerts"],
             "metrics_compared": keys, "by_snr_compared": list(BY_SNR),
