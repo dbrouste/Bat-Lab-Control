@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+import math
 import csv
 import json
 from pathlib import Path
@@ -27,6 +28,52 @@ VARIANTS = {
     "w1.0_nms12": (1.0, 12.0),
 }
 BASELINE = "baseline_w1.33_nms20"
+TARGETS = ("w1.0_nms20", "w1.33_nms6")
+FEATURES = ("width_ms", "height_hz", "size", "slope_hz_per_ms",
+            "peak_db", "peak_freq_hz", "peak_position_in_bbox")
+
+
+def identity(c):
+    return (round(float(c["time_mid"]), 11),
+            round(float(c["peak_freq_hz"]), 4),
+            round(float(c["t_start"]), 11), round(float(c["t_end"]), 11),
+            round(float(c["f_low"]), 3), round(float(c["f_high"]), 3),
+            str(c.get("detector_branch")))
+
+
+def features(c):
+    row = {}
+    for key in FEATURES:
+        value = c.get(key)
+        try:
+            value = float(value)
+        except (ValueError, TypeError):
+            value = None
+        row[key] = round(value, 7) if value is not None and math.isfinite(value) else None
+    return row
+
+
+def quantile(values, q):
+    ordered = sorted(values)
+    if not ordered:
+        return None
+    x = (len(ordered) - 1) * q
+    i = int(x)
+    v = ordered[i] + (ordered[min(i+1, len(ordered)-1)] - ordered[i]) * (x-i)
+    return round(v, 4)
+
+
+def distribution(rows):
+    out = {"count": len(rows)}
+    for key in FEATURES:
+        values = [r[key] for r in rows if r.get(key) is not None]
+        out[key] = {
+            "available": len(values),
+            "p10": quantile(values, 0.1),
+            "p50": quantile(values, 0.5),
+            "p90": quantile(values, 0.9),
+        }
+    return out
 
 
 def load_inputs(args):
