@@ -29,6 +29,11 @@ Cette famille précise de modifications par fichier temporaire / remplacement
 atomique est maintenant bloquée au planificateur, y compris les formulations
 « atomic », « atomically », « temporary file » et « tempfile ».
 L'écriture HTML atomique demeure également en quarantaine.
+Le classificateur examine à la fois **l'objectif** et sa **justification** :
+une demande `Preserve existing campaign_summary.json on write failure`
+est aussi bloquée si la justification propose un fichier temporaire et un
+remplacement atomique. Les correctifs indépendants portant sur l'ordre de
+validation des lignes CSV restent autorisés.
 
 Un filtre conservateur de mots-clés normalisés évite de reproposer durant
 une même campagne une correction déjà rejetée sous un autre ordre de mots.
