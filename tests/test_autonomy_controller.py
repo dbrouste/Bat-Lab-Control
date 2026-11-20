@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location("autonomy", Path(__file__).resolve().parents[1] / "scripts" / "run-autonomous.py")
 autonomy = importlib.util.module_from_spec(SPEC)
@@ -66,6 +67,51 @@ class GuardTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             autonomy.parse_plan(json.dumps({"goal": "safe", "reason": "reason"}))
         self.assertEqual(autonomy.parse_plan(json.dumps({"goal": "Fix deterministic recovery logic", "reason": "A missed status breaks resumption"}))["goal"], "Fix deterministic recovery logic")
+
+    def test_planner_accepts_strict_fenced_json(self):
+        payload = {"goal": "Fix cleanup on temporary report failure",
+                   "reason": "Temporary files may remain after failed report export"}
+        self.assertEqual(autonomy.parse_plan("```json\n"
+                         + json.dumps(payload) + "\n```"), payload)
+
+    def test_planner_schema_rejects_extra_fields_and_long_text(self):
+        with self.assertRaisesRegex(ValueError, "exactly keys"):
+            autonomy.parse_plan(json.dumps({
+                "goal": "Fix temporary report file cleanup",
+                "reason": "A failed export leaves partial files",
+                "approval": True}))
+        with self.assertRaisesRegex(ValueError, "goal must have"):
+            autonomy.parse_plan(json.dumps({
+                "goal": "x" * 301,
+                "reason": "A failed export leaves partial files"}))
+
+    def test_planner_retries_invalid_schema_without_relaxing_it(self):
+        good = {"goal": "Fix temporary report file cleanup",
+                "reason": "A failed export leaves partial files"}
+        record = {}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                autonomy, "codex", side_effect=[
+                    json.dumps({**good, "approval": True}), json.dumps(good)]
+                ) as mock_codex:
+            result = autonomy.plan_with_retry(Path(tmp), "safe task",
+                                                   Path(tmp), record)
+            self.assertEqual(result, good)
+            self.assertEqual(record["planner_attempts"], 2)
+            self.assertEqual(len(record["planner_format_errors"]), 1)
+            self.assertEqual(mock_codex.call_count, 2)
+            self.assertIn("Your last reply was rejected",
+                          mock_codex.call_args.args[1])
+
+    def test_planner_fails_closed_after_three_bad_replies(self):
+        record = {}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                autonomy, "codex", return_value='{"goal": "short"}'
+                ) as mock_codex:
+            with self.assertRaisesRegex(ValueError, "after 3 attempts"):
+                autonomy.plan_with_retry(Path(tmp), "safe task",
+                                               Path(tmp), record)
+            self.assertEqual(mock_codex.call_count, 3)
+            self.assertEqual(len(record["planner_format_errors"]), 3)
 
     def test_scientific_ast_protected(self):
         with tempfile.TemporaryDirectory() as tmp:
