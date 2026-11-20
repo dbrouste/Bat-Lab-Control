@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "replay-missed-candidates",
+  "note": "Replay pinned detector on only 18 WAV calibration with missed references; validate candidate counts and one-to-one associations; classify peak gating with original-source local CSV."
+}
