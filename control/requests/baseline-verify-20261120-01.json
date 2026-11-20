@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "baseline-verify",
+  "note": "Reproduce pre-existing local_campaign threshold sweep test on frozen develop source commit 91f4922, without modifying datasets."
+}
