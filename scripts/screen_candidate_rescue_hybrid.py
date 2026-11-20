@@ -437,6 +437,47 @@ def main():
         "baseline_no_chirp_candidates": distribution(
             morph["baseline|negative_candidates"]),
     }
+    baseline_matches = baseline_result["matched"]
+    baseline_negative = baseline_result["negative_candidates"]
+    baseline_negative_wavs = baseline_result["negative_alert_wavs"]
+    hybrid_summary = {}
+    for name in PROPOSALS:
+        stats = hybrid_totals[name]
+        if (stats["files"] != 240 or stats["positive_wavs"] != 37
+                or stats["negative_wavs"] != 203):
+            raise ValueError("Incomplete hybrid variant comparison")
+        recovered = sum(
+            stats["recovered_" + band]
+            for band in ("high_ge35", "medium_15to35", "low_le15", "unknown")
+        )
+        lost = sum(
+            stats["lost_" + band]
+            for band in ("high_ge35", "medium_15to35", "low_le15", "unknown")
+        )
+        if stats["matched"] != baseline_matches + recovered - lost:
+            raise ValueError("Hybrid matched count does not reconcile")
+        if stats["negative_candidates"] != baseline_negative + stats["added_negative_candidates"]:
+            raise ValueError("Hybrid negative candidate count does not reconcile")
+        hybrid_summary[name] = {
+            "matched": stats["matched"],
+            "recovered_references": recovered,
+            "lost_references": lost,
+            "recovered_high_snr": stats["recovered_high_ge35"],
+            "recovered_medium_snr": stats["recovered_medium_15to35"],
+            "lost_high_snr": stats["lost_high_ge35"],
+            "positive_candidates": stats["positive_candidates"],
+            "added_positive_candidates": stats["added_positive_candidates"],
+            "negative_candidates": stats["negative_candidates"],
+            "additional_negative_candidates": stats["added_negative_candidates"],
+            "negative_alert_wavs": stats["negative_alert_wavs"],
+            "extra_negative_alert_wavs": stats["negative_alert_wavs"] - baseline_negative_wavs,
+            "existing_candidate_switched": stats["existing_ref_candidate_switched"],
+            "hard_negative_nonregression_gate_pass": (
+                stats["negative_candidates"] <= baseline_negative
+                and stats["negative_alert_wavs"] <= baseline_negative_wavs
+                and stats["lost_high_ge35"] == 0
+            ),
+        }
     out = args.output
     out.mkdir(parents=True, exist_ok=False)
     fields = list(results[0])
@@ -444,6 +485,10 @@ def main():
     output_csv(out / "candidate_morphology_individual.csv", morphology_rows, [
         "variant", "cohort", "dataset_wav", "original_wav", "original_json",
         "chirp_id", "snr_db", "detector_branch", "time_mid_s", *FEATURES,
+    ])
+    output_csv(out / "candidate_hybrid_changed_references.csv", hybrid_changes, [
+        "proposal", "change", "dataset_wav", "original_wav", "original_json",
+        "chirp_id", "snr_db", "snr_group", "review_decision",
     ])
     output_csv(out / "candidate_variant_changed_references.csv", changes, [
         "variant", "change", "dataset_wav", "original_wav", "original_json",
@@ -456,6 +501,7 @@ def main():
         "positive_reference_total": len(report["details"]),
         "lab_sha": LAB_SHA, "detector_sha": PROCESSING_SHA,
         "variants": results,
+        "hybrid_proposals": hybrid_summary,
         "morphology": morphology_summary,
         "reference_cohorts": reference_cohorts,
         "scientific_limitation": (
@@ -472,8 +518,17 @@ def main():
     (out / "summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
         encoding="utf-8")
-    print("CANDIDATE_MORPHOLOGY_RESULT: " + json.dumps(
-        summary, separators=(",", ":"), ensure_ascii=False))
+    compact = {
+        "checked_wavs": checked_files,
+        "positive_references": len(report["details"]),
+        "baseline_associations": baseline_matches,
+        "baseline_negative_candidates": baseline_negative,
+        "hybrid_proposals": hybrid_summary,
+        "limitations": ("Exploratory add-only candidate matching on development "
+                        "calibration, no tracking, no held-out evaluation."),
+    }
+    print("CANDIDATE_HYBRID_RESULT: " + json.dumps(
+        compact, separators=(",", ":"), ensure_ascii=False))
 
 
 if __name__ == "__main__":
