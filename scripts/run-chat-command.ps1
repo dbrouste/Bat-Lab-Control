@@ -1,7 +1,7 @@
 param()
 
 $ErrorActionPreference = 'Stop'
-$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check','geometry-develop-check')
+$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check','geometry-develop-check','geometry-compare-pilot','geometry-compare-full')
 $cwd = (Get-Location).Path
 $reportDir = Join-Path $env:RUNNER_TEMP ("chat-command-" + $env:GITHUB_RUN_ID)
 New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
@@ -41,7 +41,14 @@ try {
     $state.request_file = $requestPath
     Write-Host "CHAT_COMMAND: file=$requestPath mode=$mode"
 
-    if ($mode -in @('baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check','geometry-develop-check')) {
+    if ($mode -in @('geometry-compare-pilot','geometry-compare-full')) {
+        $scope = if ($mode -eq 'geometry-compare-pilot') { 'pilot' } else { 'full' }
+        & (Join-Path $cwd 'scripts\compare-geometry-calibration.ps1') -Scope $scope
+        $state.test_exit_code = $LASTEXITCODE
+        if ($LASTEXITCODE -ne 0) { throw "Geometry calibration comparison failed ($LASTEXITCODE)." }
+        $state.status = 'passed'
+    }
+    elseif ($mode -in @('baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check','geometry-develop-check')) {
         # This SHA is the source commit of draft PR #2. Never use the unverified
         # working tree for this comparison and never modify the user's local clone.
         $ref = 'develop'
