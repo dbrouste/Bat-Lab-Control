@@ -32,6 +32,7 @@ NEW_TEST_PATTERN = "tests/test_autonomy_*.py"
 MAX_CHANGED = 5
 MAX_ADDITIONS = 300
 MAX_DELETIONS = 100
+MAX_PLANNER_ATTEMPTS = 3  # Initial proposal plus two format-only retries.
 # All benchmark/scoring/campaign logic is structurally immutable in auto-merge.
 EDITABLE_CAMPAIGN_HELPERS = frozenset({"connect_db", "save_reports"})
 
@@ -152,15 +153,60 @@ def file_fingerprints(repo: Path, files: list[str]) -> dict[str, str]:
 
 
 def parse_plan(raw: str) -> dict:
+    """Fail closed on invalid content, but accept one complete JSON code fence."""
+    source = raw.strip()
+    fence = re.fullmatch(r"```(?:json)?\\s*([\\s\\S]*?)\\s*```", source,
+                         re.IGNORECASE)
+    if fence is not None:
+        source = fence.group(1)
     try:
-        obj = json.loads(raw)
+        obj = json.loads(source)
     except json.JSONDecodeError as exc:
-        raise ValueError("Planner did not produce valid JSON") from exc
-    if (not isinstance(obj, dict) or set(obj) != {"goal", "reason"}
-            or any(not isinstance(obj[k], str) or not 12 <= len(obj[k]) <= 300
-                   for k in ("goal", "reason"))):
-        raise ValueError("Invalid planner schema")
+        raise ValueError("Planner did not produce valid JSON; expected a single JSON object") from exc
+    if not isinstance(obj, dict):
+        raise ValueError("Invalid planner schema: expected a JSON object")
+    if set(obj) != {"goal", "reason"}:
+        raise ValueError("Invalid planner schema: expected exactly keys goal and reason")
+    for name in ("goal", "reason"):
+        value = obj[name]
+        if (not isinstance(value, str) or not 12 <= len(value) <= 300
+                or any(ord(c) < 32 for c in value)):
+            raise ValueError(f"Invalid planner schema: {name} must have 12..300 "
+                             "printable characters")
     return obj
+
+
+def plan_with_retry(repo: Path, prompt: str, cycle_dir: Path,
+                    record: dict) -> dict:
+    """Only retry bad output formatting; no invented plan or relaxed safety gate."""
+    errors: list[str] = []
+    for attempt in range(MAX_PLANNER_ATTEMPTS):
+        output = cycle_dir / f"plan-{attempt}.json"
+        response = codex(repo, prompt, output, "read-only", 240)
+        try:
+            plan = parse_plan(response)
+        except ValueError as error:
+            errors.append(str(error))
+            record["planner_format_errors"] = errors[:]
+            print(f"AUTONOMY_PLANNER_RETRY_{attempt + 1}: {str(error)}", flush=True)
+            if attempt == MAX_PLANNER_ATTEMPTS - 1:
+                raise ValueError("Planner failed strict schema after "
+                                 f"{MAX_PLANNER_ATTEMPTS} attempts: {str(error)}") from error
+            prompt += (
+                "\\nYour last reply was rejected: " + str(error)
+                + "\\nReply with ONE short JSON object ONLY, no commentary, "
+                'with exactly two string properties: {"goal": "A specific safe '
+                'maintenance fix in 25..180 characters", "reason": '
+                '"A concrete technical justification in 25..180 characters"}. '
+                "If no useful safe task is left, goal must be "
+                '"No further safe maintenance changes" and reason must explain why. '
+                "Do not propose any changes to scoring, thresholds, test data, "
+                "corpus, scientific protocols, or existing tests."
+            )
+            continue
+        record["planner_attempts"] = attempt + 1
+        return plan
+    raise AssertionError("Unreachable planner loop")
 
 
 def api(token: str, method: str, route: str, payload: dict | None = None) -> dict:
@@ -275,14 +321,17 @@ def run() -> int:
             report["attempts"].append(record)
             try:
                 pytest(repo, str(py), cycle_dir / "baseline-tests.log")
-                plan = parse_plan(codex(repo, """Read this source-only checkout. Propose ONE small, demonstrable MAINTENANCE bug fix in
+                plan = plan_with_retry(repo, """Read this source-only checkout. Propose ONE small, demonstrable MAINTENANCE bug fix in
 laboratory/local_campaign.py or laboratory/report.py, backed by a NEW test file named
 tests/test_autonomy_*.py. In local_campaign.py ONLY connect_db and save_reports may change. Do not modify scoring definitions, benchmarks, datasets,
 WAVs, annotations, scientific acceptance thresholds, or evaluation protocols.
 Do not propose work already completed. Previously completed goals: """
-                      + json.dumps(completed) + """\nReturn ONLY JSON with EXACT keys goal and reason (plain strings). If no safe
-useful task remains, choose the goal 'No further safe maintenance changes'.""",
-                      cycle_dir / "plan.json", "read-only", 240))
+                      + json.dumps(completed) + """\nReturn ONLY a JSON object with EXACT keys goal and reason. Each value MUST be a plain string
+between 25 and 180 characters. No Markdown, no code fences, no preamble. If no safe
+useful task remains, choose goal "No further safe maintenance changes" and give a
+specific explanation in reason.""", cycle_dir, record)
+                if git(repo, "rev-parse", "HEAD") != base_sha or git(repo, "status", "--porcelain"):
+                    raise ValueError("Read-only planning altered the checkout")
                 record["plan"] = plan
                 if "no further safe maintenance" in plan["goal"].lower():
                     record["status"] = "no_more_safe_work"
