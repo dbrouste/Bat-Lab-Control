@@ -53,7 +53,7 @@ try {
         if (-not (Test-Path $queue -PathType Leaf)) { throw 'Pinned human review queue is missing' }
         if (-not (Test-Path (Join-Path $dataset 'manifest.csv') -PathType Leaf)) { throw 'Frozen dataset manifest missing' }
         if (Test-Path $output) { throw 'Refuse to overwrite an existing native review project' }
-        $analyserSha = '360ea326ad0a91c84c1495e78aa1f158fb830e65'
+        $analyserSha = 'fddc9c43a772e671b2f11e31336cf5f9a7b19e8a'
         $work = Join-Path $env:RUNNER_TEMP "batlab-morphology-review-$env:GITHUB_RUN_ID"
         New-Item -ItemType Directory -Force -Path $work | Out-Null
         $analyser = Join-Path $work 'analyser'
@@ -72,7 +72,7 @@ try {
             $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = '1'
             Push-Location -LiteralPath $analyser
             try {
-                & $python -B -m pytest -q tests/test_scientific_review.py -k morphology_queue_import
+                & $python -B -m pytest -q tests/test_morphology_native_import.py
                 if ($LASTEXITCODE -ne 0) { throw 'Native morphology importer synthetic regression failed' }
             }
             finally { Pop-Location }
