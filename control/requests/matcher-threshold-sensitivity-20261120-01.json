@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "matcher-threshold-sensitivity",
+  "note": "Reproduce the 18 missed-reference positive WAVs with pinned detector and compare read-only candidate matching at radii 18/22/30 kHz_eq and temporal margins 1.5/3 ms; do not tune or write annotation."
+}
