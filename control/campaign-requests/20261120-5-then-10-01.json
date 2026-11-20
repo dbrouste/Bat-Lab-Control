@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "mode": "staged_5_then_10",
+  "approval": "user_requested",
+  "note": "Launch five-cycle trial; only if 5/5 clean, continue with two further five-cycle batches. Monitor progress every 30 minutes."
+}
