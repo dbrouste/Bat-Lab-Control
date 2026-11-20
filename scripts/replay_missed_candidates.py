@@ -63,6 +63,7 @@ def main():
     cli.add_argument("--processing", required=True, type=Path)
     cli.add_argument("--output", required=True, type=Path)
     cli.add_argument("--sensitivity", action="store_true", help="Test candidate matching thresholds only")
+    cli.add_argument("--stage-audit", action="store_true", help="Attribute high SNR misses to detector V4 stages")
     args = cli.parse_args()
 
     dataset = args.dataset.resolve()
@@ -93,6 +94,8 @@ def main():
     import soundfile as sf
     from benchmark.reassignment_detector_seeds import _manual_annotations, match_candidates
     from bat_analysis.detection import detect_candidates_snr_blobs
+    if args.stage_audit:
+        from bat_analysis.detection import _extract_candidates, _time_freq_nms
     from chirp_geometry import point_distance_to_manual_curve
     from laboratory.dataset import stable_hash
     from laboratory.runner import remove_excluded_references
@@ -132,6 +135,8 @@ def main():
     matched_replay = 0
     candidate_count_replay = 0
     sensitivity = defaultdict(Counter)
+    stage_counts = Counter()
+    stage_rows = []
     for name in sorted(missed):
         row = selected[name]
         wav = safe_calibration(dataset, name, "calibration/wav/")
@@ -181,6 +186,44 @@ def main():
         claimed = {i: j for i, j in matches}
         matched_replay += len(matches)
         candidate_count_replay += len(candidates)
+        if args.stage_audit and any(
+            snr_group(d.get("snr_max_db")) == "high_ge35"
+            for d in missed[name]
+        ):
+            defaults = dict(percentile_q=96.0, fmin=20000, fmax=150000,
+                            n_fft=512, hop=128)
+            general_raw = _extract_candidates(
+                y, int(sr), snr_threshold_db=10.0, **defaults)
+            low_raw = _extract_candidates(
+                y, int(sr), snr_threshold_db=9.0, **defaults)
+            gen_core = [
+                {**z, "detector_branch": "general"} for z in general_raw
+                if int(z["size"]) > 10 and float(z["height_hz"]) > 5000
+                and float(z["slope_hz_per_ms"]) <= -500
+            ]
+            general_min_width = meta["options"].get("v4_general_min_width_ms")
+            if general_min_width is None:
+                general_min_width = 1.33
+            gen_v4 = [z for z in gen_core
+                      if float(z["width_ms"]) >= float(general_min_width)]
+            low_v4 = [
+                {**z, "detector_branch": "lowfreq"} for z in low_raw
+                if float(z["f_high"]) <= 45000
+                and int(z["size"]) > 10
+                and float(z["height_hz"]) >= 2000
+                and float(z["width_ms"]) >= 3.0
+                and -1500 <= float(z["slope_hz_per_ms"]) < 0
+            ]
+            pre_nms = gen_v4 + low_v4
+            post_nms = _time_freq_nms(pre_nms, 20.0, 25000.0)
+            def peak_key(p):
+                return (round(float(p["time_mid"]), 9),
+                        round(float(p["peak_freq_hz"]), 3),
+                        str(p["detector_branch"]))
+            if [peak_key(z) for z in post_nms] != [
+                peak_key(z) for z in candidates
+            ]:
+                raise ValueError("Reconstructed V4 stages differ from frozen detector")
 
         if args.sensitivity:
             for slack in (1.5, 3.0):
@@ -234,6 +277,60 @@ def main():
                 reason = "eligible_peak_not_associated"
             group = snr_group(all_details[j].get("snr_max_db"))
             counts[(group, reason)] += 1
+            if args.stage_audit and group == "high_ge35":
+                def eligible(p):
+                    peak_time = float(p["time_mid"])
+                    if not (t0 - 0.0015 <= peak_time <= t1 + 0.0015):
+                        return False
+                    if abs(peak_time - (t0 + t1) * 0.5) * 1000 > max(
+                        3.0, 1.5 * duration_ms
+                    ):
+                        return False
+                    return point_distance_to_manual_curve(
+                        t * 1000, f / 1000,
+                        peak_time * 1000, float(p["peak_freq_hz"]) / 1000,
+                    ) <= 18.0
+
+                def timed(p):
+                    return t0 - 0.0015 <= float(p["time_mid"]) <= t1 + 0.0015
+
+                n_g_raw = sum(map(eligible, general_raw))
+                n_l_raw = sum(map(eligible, low_raw))
+                n_g_core = sum(map(eligible, gen_core))
+                n_g_v4 = sum(map(eligible, gen_v4))
+                n_l_v4 = sum(map(eligible, low_v4))
+                n_pre = sum(map(eligible, pre_nms))
+                n_post = sum(map(eligible, post_nms))
+                if n_post:
+                    raise ValueError("Missed high SNR still has an eligible final peak")
+                if n_pre:
+                    stage = "suppressed_by_nms"
+                elif n_g_core and not n_g_v4:
+                    stage = "excluded_by_general_width"
+                elif n_g_raw or n_l_raw:
+                    stage = "rejected_by_blob_branch_filters"
+                else:
+                    stage = "no_eligible_raw_blob_peak"
+                stage_counts[stage] += 1
+                stage_rows.append({
+                    "dataset_wav": name,
+                    "original_wav": row.get("source_wav", ""),
+                    "original_json": row.get("source_json", ""),
+                    "chirp_id": str(chirp_id),
+                    "snr_db": all_details[j].get("snr_max_db"),
+                    "baseline_reason": reason,
+                    "stage": stage,
+                    "general_raw_near_time": sum(map(timed, general_raw)),
+                    "low_raw_near_time": sum(map(timed, low_raw)),
+                    "general_eligible_raw": n_g_raw,
+                    "low_eligible_raw": n_l_raw,
+                    "general_eligible_core": n_g_core,
+                    "general_eligible_after_width": n_g_v4,
+                    "low_eligible_after_filters": n_l_v4,
+                    "eligible_before_nms": n_pre,
+                    "eligible_after_nms": n_post,
+                    "review_decision": "pending",
+                })
             cases.append({
                 "dataset_wav": name,
                 "original_wav": row.get("source_wav", ""),
@@ -270,6 +367,11 @@ def main():
         "replayed_matched_in_selected_wavs": matched_replay,
         "missed_total": len(cases),
         "threshold_sensitivity": {label: dict(stats) for label, stats in sorted(sensitivity.items())} if args.sensitivity else None,
+        "high_snr_stage_audit": {
+            "cases": len(stage_rows),
+            "stage_counts": dict(stage_counts),
+            "scope": "high-SNR missed references; peak eligibility with 18 kHz_eq gate",
+        } if args.stage_audit else None,
         "by_snr_and_reason": {
             group: {reason: counts[(group, reason)] for reason in (
                 "no_peak_in_annotated_time_window",
@@ -293,6 +395,24 @@ def main():
         "wav_candidate_count", "peaks_in_time_window", "peaks_after_center_gate",
         "peaks_within_18_khz_eq", "eligible_used_by_other_manual",
         "nearest_time_eligible_distance_khz_eq", "review_decision"])
+    if args.stage_audit:
+        expected_high = sum(
+            snr_group(d.get("snr_max_db")) == "high_ge35"
+            for group in missed.values() for d in group
+        )
+        if len(stage_rows) != expected_high:
+            raise ValueError("High SNR stage audit is incomplete")
+        stage_rows.sort(key=lambda r: (
+            -float(r["snr_db"]), r["dataset_wav"], r["chirp_id"]))
+        output_csv(args.output / "high_snr_stage_audit.csv", stage_rows, [
+            "dataset_wav", "original_wav", "original_json", "chirp_id",
+            "snr_db", "baseline_reason", "stage",
+            "general_raw_near_time", "low_raw_near_time",
+            "general_eligible_raw", "low_eligible_raw",
+            "general_eligible_core", "general_eligible_after_width",
+            "low_eligible_after_filters", "eligible_before_nms",
+            "eligible_after_nms", "review_decision",
+        ])
     if args.sensitivity:
         output_csv(args.output / "matching_sensitivity.csv",
                    [{"variant": label, **dict(stats)}
