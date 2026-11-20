@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "high-snr-stage-audit",
+  "note": "Reproduce 26 strong SNR misses with exact detector V4 stages: raw 10/9 dB blobs, size/slope/width filters, NMS. Use pinned 2026-11-20 calibration only; save individual cases locally."
+}
