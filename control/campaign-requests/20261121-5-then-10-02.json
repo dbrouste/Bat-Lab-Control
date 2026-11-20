@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "mode": "staged_5_then_10",
+  "approved_by_user": true,
+  "reason": "Retry 5-cycle trial after quarantining incompatible JSON summary atomic rewrites. Continue only when each stage is 5/5 clean.",
+  "controller_commit": "a2206670c6e31ea89f0932048b2f285a6b50e123"
+}
