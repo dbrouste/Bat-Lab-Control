@@ -1,0 +1,38 @@
+name: Bat Lab - resume final three cycles
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/resume-three.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  resume-three:
+    if: contains(github.event.head_commit.message, 'Activate one-time 3-cycle resume')
+    name: Resume only the three missing cycles
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 180
+    steps:
+      - name: Checkout trusted controller
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify resume policy
+        shell: powershell
+        run: |
+          if ((Get-Content control/autonomy-policy.json -Raw | ConvertFrom-Json).max_cycles -ne 5) { throw 'Unexpected autonomy policy' }
+          if (-not (Select-String -Path scripts/run-campaign.ps1 -Pattern 'ResumeThree' -Quiet)) { throw 'Resume entrypoint unavailable' }
+      - name: Run exactly three remaining cycles
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          BATLAB_PUSH_TOKEN: ${{ secrets.BATLAB_PUSH_TOKEN }}
+        run: |
+          & .\\scripts\\run-campaign.ps1 -ResumeThree
