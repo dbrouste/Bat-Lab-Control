@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -125,6 +126,29 @@ def protect_scientific_code(repo: Path, baseline_sha: str) -> None:
 
     if protected_ast(baseline) != protected_ast(candidate):
         raise ValueError("Protected campaign/scoring logic changed; human review required")
+
+
+def require_review_approval(raw: str) -> str:
+    """Require a well-formed, affirmative independent review; keep refusal reason."""
+    try:
+        decision = json.loads(raw)
+    except (ValueError, TypeError) as exc:
+        raise ValueError("Independent review returned invalid JSON; see review log") from exc
+    if (not isinstance(decision, dict)
+            or set(decision) != {"approved", "reason"}
+            or type(decision["approved"]) is not bool
+            or not isinstance(decision["reason"], str)
+            or not 12 <= len(decision["reason"]) <= 600):
+        raise ValueError("Independent review returned invalid schema or reason; see review log")
+    if not decision["approved"]:
+        raise ValueError("Independent review rejected change: " + decision["reason"])
+    return decision["reason"]
+
+
+def file_fingerprints(repo: Path, files: list[str]) -> dict[str, str]:
+    """Detect same-path modifications by tests or the read-only reviewer."""
+    return {name: hashlib.sha256((repo / name).read_bytes()).hexdigest()
+            for name in files}
 
 
 def parse_plan(raw: str) -> dict:
@@ -272,45 +296,63 @@ useful task remains, choose the goal 'No further safe maintenance changes'.""",
                           "calibration/test split, Git metadata, dependency files or CI. "
                           "No network calls, package installs, git operations, or reading WAV/JSON. "
                           "Do not change code solely to make tests pass. Keep patch tiny and precise.")
+                base_prompt = prompt
                 for attempt in range(retries + 1):
                     try:
                         codex(repo, prompt, cycle_dir / f"codex-{attempt}.md", "workspace-write", 720)
                         if git(repo, "rev-parse", "HEAD") != base_sha:
                             raise ValueError("Codex moved Git HEAD")
-                        files, _ = changed_files(repo)
+                        files, new_tests = changed_files(repo)
                         protect_scientific_code(repo, base_sha)
+                        before_tests = file_fingerprints(repo, files)
                         pytest(repo, str(py), cycle_dir / f"candidate-tests-{attempt}.log")
+                        # Tests can change the working tree; verify it again.
+                        if git(repo, "rev-parse", "HEAD") != base_sha:
+                            raise ValueError("Tests moved Git HEAD")
+                        checked_files, checked_tests = changed_files(repo)
+                        if (checked_files, checked_tests) != (files, new_tests):
+                            raise ValueError("File set changed during tests")
+                        if file_fingerprints(repo, files) != before_tests:
+                            raise ValueError("Candidate files modified by tests")
+                        protect_scientific_code(repo, base_sha)
+                        # New regression files are untracked, hence invisible to
+                        # `git diff`. Explicitly direct the reviewer to read them.
+                        review_text = codex(repo,
+                            "Independent READ-ONLY review. Inspect the actual changed code "
+                            "and explicitly OPEN these newly created, untracked test files: "
+                            + ", ".join(new_tests) + ". Untracked files do not appear in git diff. "
+                            "Verify the tests assert the real failure, the fix is correct, "
+                            "no scientific scores, thresholds or protocols changed, and "
+                            "all edits stay in the approved scope. Do not modify anything. "
+                            "Return ONLY JSON with exactly two fields: "
+                            '{"approved": true or false, "reason": "a concrete explanation of at least 12 characters"}. '
+                            "Reject if uncertain; do NOT approve merely because pytest passed.",
+                            cycle_dir / f"review-{attempt}.json", "read-only", 240)
+                        reason = require_review_approval(review_text)
+                        # Review must not modify the tree or change its base.
+                        if git(repo, "rev-parse", "HEAD") != base_sha:
+                            raise ValueError("Review moved Git HEAD")
+                        final_files, final_tests = changed_files(repo)
+                        if (final_files, final_tests) != (files, new_tests):
+                            raise ValueError("File set changed during independent review")
+                        if file_fingerprints(repo, files) != before_tests:
+                            raise ValueError("Candidate files modified by independent review")
+                        protect_scientific_code(repo, base_sha)
+                        record["review"] = reason
                         record["files"] = files
                         break
                     except Exception as error:
-                        record["last_error"] = str(error)[:600]
+                        record["last_error"] = str(error)[:800]
+                        print(f"AUTONOMY_ATTEMPT_{attempt}_ERROR: {record['last_error']}")
                         if attempt == retries or time.monotonic() > deadline - 900:
                             raise
-                        prompt = ("Previous attempt failed with: " + str(error)[:600]
-                                  + ". Fix the bounded change; obey exactly the same file restrictions. "
-                                  "Do not weaken tests. No new dependencies or code outside the allowlist.")
-                if git(repo, "rev-parse", "HEAD") != base_sha:
-                    raise ValueError("HEAD changed after tests")
-                # Re-check AFTER running tests, which could have changed the filesystem.
-                files, _ = changed_files(repo)
-                if files != record["files"]:
-                    raise ValueError("File set changed during checks")
-                protect_scientific_code(repo, base_sha)
-                review_text = codex(repo,
-                    "Independent read-only review of the current diff. Check correctness, "
-                    "new regression coverage, safety, no modified scientific metrics, "
-                    "and scope laboratory/local_campaign.py or laboratory/report.py only. "
-                    "Never make any changes. Return ONLY JSON: "
-                    '{"approved": true or false, "reason": "concrete explanation"}. '
-                    "Reject if unsure or if this merely weakens quality gates.",
-                    cycle_dir / "review.json", "read-only", 240)
-                review = json.loads(review_text)
-                if (not isinstance(review, dict) or set(review) != {"approved", "reason"}
-                        or review["approved"] is not True
-                        or not isinstance(review["reason"], str)
-                        or not 12 <= len(review["reason"]) <= 600):
-                    raise ValueError("Independent review did not approve this change")
-                record["review"] = review["reason"]
+                        # Only repair/retest with the same original task and
+                        # unchanged hard safety gates; never override a rejection.
+                        prompt = (base_prompt + "\nIndependent review or validation rejected "
+                                  "the previous patch: " + str(error)[:800]
+                                  + "\nCorrect the concrete problem, then rerun checks. "
+                                  "Do not delete, weaken, or edit existing tests; do not "
+                                  "change any file outside the original allowlist.")
                 branch = f"autonomy/maintenance-{run_id}-{index}"
                 pr_url = publish(repo, token, branch, base_sha, plan["goal"], files,
                                  cycle_dir / "pr.json")

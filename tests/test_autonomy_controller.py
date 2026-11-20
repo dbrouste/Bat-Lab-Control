@@ -84,6 +84,36 @@ class GuardTests(unittest.TestCase):
             (repo / "laboratory/report.py").write_text("x = 2\n")
             autonomy.protect_scientific_code(repo, head)
 
+    def test_independent_rejection_preserves_reason(self):
+        reason = "The regression test does not assert cleanup on connection failure."
+        with self.assertRaisesRegex(ValueError, "regression test does not assert cleanup"):
+            autonomy.require_review_approval(json.dumps(
+                {"approved": False, "reason": reason}))
+
+    def test_independent_review_accepts_only_explicit_approval(self):
+        reason = "Test verifies the failure path and no metric changed."
+        self.assertEqual(autonomy.require_review_approval(
+            json.dumps({"approved": True, "reason": reason})), reason)
+        with self.assertRaisesRegex(ValueError, "invalid schema"):
+            autonomy.require_review_approval(json.dumps(
+                {"approved": "true", "reason": reason}))
+        with self.assertRaisesRegex(ValueError, "invalid JSON"):
+            autonomy.require_review_approval("APPROVED")
+
+    def test_independent_review_must_have_explanatory_reason(self):
+        with self.assertRaisesRegex(ValueError, "invalid schema"):
+            autonomy.require_review_approval(json.dumps(
+                {"approved": True, "reason": "OK"}))
+
+    def test_fingerprint_detects_same_file_mutation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            self.setup_repo(repo)
+            original = autonomy.file_fingerprints(repo, ["laboratory/report.py"])
+            (repo / "laboratory/report.py").write_text("x = 2\n", encoding="utf-8")
+            self.assertNotEqual(original,
+                autonomy.file_fingerprints(repo, ["laboratory/report.py"]))
+
     def test_configuration_cannot_increase_code_scope(self):
         self.assertNotIn("laboratory/transverse_ridge.py", autonomy.MODIFIABLE)
         self.assertNotIn("laboratory/dataset.py", autonomy.MODIFIABLE)

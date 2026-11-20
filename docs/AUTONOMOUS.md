@@ -44,8 +44,9 @@ Aucune action n'est exécutée en arrière-plan par cette conversation.
 
 ## Barrières non négociables
 
-- 5 cycles/run maximum, 2 corrections après un premier essai, 120 min
-  de budget interne ; les limites restent codées dans le contrôleur.
+- 5 cycles/run maximum (réglage provisoire : **1 cycle** pour la phase de validation),
+  2 corrections après un premier essai, 120 min de budget interne ; les limites
+  maximales restent codées dans le contrôleur.
 - Checkout neuf de `develop` dans le répertoire temporaire du runner ;
   le clone local existant et les WAV/JSON originaux ne sont pas modifiés.
 - Modifications de code permises : `laboratory/report.py` et les
@@ -55,8 +56,12 @@ Aucune action n'est exécutée en arrière-plan par cette conversation.
   `tests/test_autonomy_*.py`. Modification/suppression d'un test existant
   refusée. Maximum 5 fichiers, 300 lignes ajoutées et 100 supprimées.
 - Baseline pytest **verte** avant toute modification ; nouveau passage
-  intégral après correction, revue Codex indépendante, vérification du
-  diff et de la branche, refus si develop a changé.
+  intégral après correction, revue Codex indépendante examinant explicitement
+  les **nouveaux tests non suivis** (absents de `git diff`), vérification
+  des empreintes avant/après tests et revue, refus si develop a changé.
+  Un refus de revue conserve son motif et déclenche au plus deux corrections
+  supplémentaires, chacune suivie de tous les contrôles ; jamais de fusion
+  sans approbation indépendante.
 - Codex et pytest ne reçoivent pas les variables `BATLAB_*`, les secrets
   de publication ou le contexte GitHub. Token de publication uniquement
   pour GitHub, après les tests et la revue.
@@ -76,7 +81,7 @@ sur les WAV explicitement `no_chirp`.
 python -m unittest discover -s tests -p test_autonomy_controller.py -v
 ```
 
-Les journaux `AUTONOMY_RESULT`, le résumé du workflow et les PR
+Les journaux `AUTONOMY_ATTEMPT_N_ERROR`, `AUTONOMY_RESULT`, le résumé du workflow et les PR
 documentent chaque décision. Les rapports complets restent dans le
 répertoire temporaire local du runner (aucun artefact GitHub, compte tenu
 de la limite de stockage). Les runs suivants relisent `develop` :
