@@ -37,6 +37,33 @@ MAX_PLANNER_ATTEMPTS = 3  # Initial proposal plus two format-only retries.
 EDITABLE_CAMPAIGN_HELPERS = frozenset({"connect_db", "save_reports"})
 
 
+class CandidateTestsFailed(RuntimeError):
+    """Candidate failed regression tests; do not publish, but other goals may proceed."""
+
+
+class CandidateReviewRejected(ValueError):
+    """Independent reviewer rejected a candidate; do not publish."""
+
+
+def blocked_goal_reason(plan: dict, rejected_goals: list[str]) -> str | None:
+    """Block known-incompatible experiments and exact rejected goals."""
+    goal = plan["goal"].casefold().strip()
+    rationale = plan["reason"].casefold()
+    if goal in {value.casefold().strip() for value in rejected_goals}:
+        return "The same proposal was already rejected earlier in this run"
+    whole = goal + " " + rationale
+    # The existing worker tests intercept Path.write_text and never create
+    # real files. Temporary-file + os.replace HTML rewrites break this fixture.
+    # Do not bypass those tests or silently change their scientific contracts.
+    if (("html" in whole or "write_html" in whole)
+            and any(term in whole for term in (
+                "atomic", "temporary-file", "temporary file",
+                "temp file", "partial-write", "truncat", "os.replace"))):
+        return ("HTML atomic replacement is quarantined until the in-memory "
+                "worker report regression fixtures are reviewed")
+    return None
+
+
 def command(args: list[str], *, cwd: Path | None = None, env: dict | None = None,
             input_text: str | None = None, timeout: int = 240) -> str:
     result = subprocess.run(args, cwd=cwd, env=env, input=input_text,
@@ -142,7 +169,7 @@ def require_review_approval(raw: str) -> str:
             or not 12 <= len(decision["reason"]) <= 600):
         raise ValueError("Independent review returned invalid schema or reason; see review log")
     if not decision["approved"]:
-        raise ValueError("Independent review rejected change: " + decision["reason"])
+        raise CandidateReviewRejected("Independent review rejected change: " + decision["reason"])
     return decision["reason"]
 
 
@@ -177,7 +204,7 @@ def parse_plan(raw: str) -> dict:
 
 
 def plan_with_retry(repo: Path, prompt: str, cycle_dir: Path,
-                    record: dict) -> dict:
+                    record: dict, rejected_goals: list[str] | None = None) -> dict:
     """Only retry bad output formatting; no invented plan or relaxed safety gate."""
     errors: list[str] = []
     for attempt in range(MAX_PLANNER_ATTEMPTS):
@@ -202,6 +229,20 @@ def plan_with_retry(repo: Path, prompt: str, cycle_dir: Path,
                 '"No further safe maintenance changes" and reason must explain why. '
                 "Do not propose any changes to scoring, thresholds, test data, "
                 "corpus, scientific protocols, or existing tests."
+            )
+            continue
+        reason = blocked_goal_reason(plan, rejected_goals or [])
+        if reason:
+            record.setdefault("planner_blocked_reasons", []).append(reason)
+            print(f"AUTONOMY_PLANNER_BLOCKED_{attempt + 1}: {reason}", flush=True)
+            if attempt == MAX_PLANNER_ATTEMPTS - 1:
+                raise ValueError("Planner exhausted safe alternatives: " + reason)
+            prompt += (
+                "\nYour proposed goal is not currently eligible: " + reason
+                + "\nChoose a DIFFERENT safe maintenance task that is compatible "
+                "with all existing worker regression tests, or return the goal "
+                '"No further safe maintenance changes" with a specific reason. '
+                "Do not disable or edit existing tests."
             )
             continue
         record["planner_attempts"] = attempt + 1
@@ -244,7 +285,7 @@ def pytest_failure_diagnostic(output: str) -> str:
     return excerpt or "No diagnostic detail emitted by pytest"
 
 
-def pytest(repo: Path, python: str, output: Path) -> None:
+def pytest(repo: Path, python: str, output: Path, *, candidate: bool = False) -> None:
     # Reuse existing .venv, no install / lock file changes / dataset path required.
     result = subprocess.run([python, "-B", "-m", "pytest", "-q", "tests"], cwd=repo,
                 env=safe_env(), text=True, capture_output=True, encoding="utf-8",
@@ -252,7 +293,8 @@ def pytest(repo: Path, python: str, output: Path) -> None:
     output.write_text(result.stdout[-40000:] + "\n" + result.stderr[-4000:], encoding="utf-8")
     if result.returncode:
         diagnostic = pytest_failure_diagnostic(result.stdout + "\n" + result.stderr)
-        raise RuntimeError(f"pytest failed ({result.returncode}): {diagnostic}")
+        error_type = CandidateTestsFailed if candidate else RuntimeError
+        raise error_type(f"pytest failed ({result.returncode}): {diagnostic}")
 
 
 def publish(repo: Path, token: str, branch: str, base_sha: str, goal: str,
@@ -323,6 +365,7 @@ def run() -> int:
               "status": "running", "attempts": []}
     deadline = time.monotonic() + MAX_MINUTES * 60
     completed = []
+    rejected_goals: list[str] = []
     try:
         for index in range(1, cycles + 1):
             if time.monotonic() >= deadline - 1200:
@@ -346,7 +389,10 @@ Do not propose work already completed. Previously completed goals: """
                       + json.dumps(completed) + """\nReturn ONLY a JSON object with EXACT keys goal and reason. Each value MUST be a plain string
 between 25 and 180 characters. No Markdown, no code fences, no preamble. If no safe
 useful task remains, choose goal "No further safe maintenance changes" and give a
-specific explanation in reason.""", cycle_dir, record)
+specific explanation in reason. Never propose atomic HTML writing in
+laboratory/report.py: the existing worker regression fixture virtualizes file
+writes and cannot safely validate a temporary-file replacement. Choose an
+alternative task or report no safe work.""", cycle_dir, record, rejected_goals)
                 if git(repo, "rev-parse", "HEAD") != base_sha or git(repo, "status", "--porcelain"):
                     raise ValueError("Read-only planning altered the checkout")
                 record["plan"] = plan
@@ -371,7 +417,8 @@ specific explanation in reason.""", cycle_dir, record)
                         files, new_tests = changed_files(repo)
                         protect_scientific_code(repo, base_sha)
                         before_tests = file_fingerprints(repo, files)
-                        pytest(repo, str(py), cycle_dir / f"candidate-tests-{attempt}.log")
+                        pytest(repo, str(py), cycle_dir / f"candidate-tests-{attempt}.log",
+                               candidate=True)
                         # Tests can change the working tree; verify it again.
                         if git(repo, "rev-parse", "HEAD") != base_sha:
                             raise ValueError("Tests moved Git HEAD")
@@ -424,16 +471,35 @@ specific explanation in reason.""", cycle_dir, record)
                                  cycle_dir / "pr.json")
                 record.update({"status": "merged_develop", "pr": pr_url})
                 completed.append(plan["goal"])
+            except (CandidateTestsFailed, CandidateReviewRejected) as exc:
+                # A regression or reviewer refusal vetoes THIS patch, not
+                # every independent maintenance task. A fresh clone and green
+                # baseline are mandatory at the beginning of the next cycle.
+                record.update({"status": "rejected_candidate", "error": str(exc)[:1200]})
+                if isinstance(record.get("plan"), dict):
+                    rejected_goals.append(record["plan"]["goal"])
+                print(f"AUTONOMY_CYCLE_REJECTED_{index}: {str(exc)[:500]}", flush=True)
+                continue
             except Exception as exc:
+                # Fail closed for policy breaches, git mutation, unexpected I/O,
+                # and any baseline failure: NEVER silently skip such failures.
                 record.update({"status": "stopped_for_review", "error": str(exc)[:1200]})
                 report["status"] = "stopped_for_review"
                 break
         else:
-            report["status"] = "max_cycles_reached"
+            if rejected_goals:
+                report["status"] = ("partial_success" if completed
+                                    else "no_accepted_candidates")
+            else:
+                report["status"] = "max_cycles_reached"
         if report["status"] == "running":
             report["status"] = "completed"
     finally:
         report["finished_utc"] = datetime.now(timezone.utc).isoformat()
+        report["merged_cycles"] = sum(
+            item["status"] == "merged_develop" for item in report["attempts"])
+        report["rejected_cycles"] = sum(
+            item["status"] == "rejected_candidate" for item in report["attempts"])
         summary_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
         print("AUTONOMY_RESULT: " + json.dumps(report, ensure_ascii=False))
         summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -444,7 +510,9 @@ specific explanation in reason.""", cycle_dir, record)
                 for item in report["attempts"]:
                     f.write(f"- Cycle {item['cycle']}: {item['status']} "
                             f"{item.get('pr', '')} {item.get('error', '')[:250]}\n")
-    return 0 if report["status"] in ("completed", "max_cycles_reached", "time_budget_exhausted") else 1
+    return 0 if report["status"] in (
+        "completed", "max_cycles_reached", "partial_success", "time_budget_exhausted"
+    ) else 1
 
 
 if __name__ == "__main__":
