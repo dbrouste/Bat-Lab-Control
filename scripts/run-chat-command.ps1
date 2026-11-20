@@ -1,7 +1,7 @@
 param()
 
 $ErrorActionPreference = 'Stop'
-$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check')
+$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check','geometry-develop-check')
 $cwd = (Get-Location).Path
 $reportDir = Join-Path $env:RUNNER_TEMP ("chat-command-" + $env:GITHUB_RUN_ID)
 New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
@@ -41,7 +41,7 @@ try {
     $state.request_file = $requestPath
     Write-Host "CHAT_COMMAND: file=$requestPath mode=$mode"
 
-    if ($mode -in @('baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check')) {
+    if ($mode -in @('baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check','geometry-develop-check')) {
         # This SHA is the source commit of draft PR #2. Never use the unverified
         # working tree for this comparison and never modify the user's local clone.
         $ref = 'develop'
@@ -62,6 +62,10 @@ try {
             $ref = 'fix/ordered-normal-matching-20261120'
             $expected = '2d014692e81d39ba4829e312cdbdb8d787b71ec7'
         }
+        elseif ($mode -eq 'geometry-develop-check') {
+            $ref = 'develop'
+            $expected = '7ec740313af65a2c10f4926bc1a233c4aaa4ed70'
+        }
         $work = Join-Path $reportDir 'laboratory-baseline'
         $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
         if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
@@ -77,7 +81,14 @@ try {
                 throw "Baseline commit moved; expected $expected, got $headSha"
             }
             Write-Host "BASELINE_SHA: $headSha"
-            if ($mode -eq 'geometry-match-check') {
+            if ($mode -eq 'geometry-develop-check') {
+                & $python -m pytest -q tests/test_shared_geometry.py tests/test_review_geometry_regressions.py tests/test_transverse_ridge.py
+                $targetExit = $LASTEXITCODE
+                Write-Host "GEOMETRY_DEVELOP_TARGETED_EXIT: $targetExit"
+                if ($targetExit -ne 0) { throw "Merged geometry regression tests failed ($targetExit)." }
+                & $python -m pytest -q tests
+            }
+            elseif ($mode -eq 'geometry-match-check') {
                 & $python -m pytest -q tests/test_shared_geometry.py tests/test_review_geometry_regressions.py tests/test_laboratory.py
                 $targetExit = $LASTEXITCODE
                 Write-Host "GEOMETRY_MATCH_TARGETED_EXIT: $targetExit"
