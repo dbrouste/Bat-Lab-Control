@@ -1,7 +1,7 @@
 param()
 
 $ErrorActionPreference = 'Stop'
-$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check')
+$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check')
 $cwd = (Get-Location).Path
 $reportDir = Join-Path $env:RUNNER_TEMP ("chat-command-" + $env:GITHUB_RUN_ID)
 New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
@@ -58,6 +58,10 @@ try {
             $ref = 'fix/continuous-geometry-normalization-20261120'
             $expected = '96dea7e7b1ba8a217a5b6c599db6ef8636653223'
         }
+        elseif ($mode -eq 'geometry-match-check') {
+            $ref = 'fix/ordered-normal-matching-20261120'
+            $expected = '2d014692e81d39ba4829e312cdbdb8d787b71ec7'
+        }
         $work = Join-Path $reportDir 'laboratory-baseline'
         $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
         if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
@@ -73,7 +77,14 @@ try {
                 throw "Baseline commit moved; expected $expected, got $headSha"
             }
             Write-Host "BASELINE_SHA: $headSha"
-            if ($mode -eq 'geometry-scale-check') {
+            if ($mode -eq 'geometry-match-check') {
+                & $python -m pytest -q tests/test_shared_geometry.py tests/test_review_geometry_regressions.py tests/test_laboratory.py
+                $targetExit = $LASTEXITCODE
+                Write-Host "GEOMETRY_MATCH_TARGETED_EXIT: $targetExit"
+                if ($targetExit -ne 0) { throw "Ordered normal matching targeted tests failed ($targetExit)." }
+                & $python -m pytest -q tests
+            }
+            elseif ($mode -eq 'geometry-scale-check') {
                 & $python -m pytest -q tests/test_shared_geometry.py tests/test_transverse_ridge.py tests/test_review_geometry_regressions.py -k 'not test_ordered_intersections_preserve_attainable_full_coverage'
                 $targetExit = $LASTEXITCODE
                 Write-Host "GEOMETRY_SCALE_TARGETED_EXIT: $targetExit"
