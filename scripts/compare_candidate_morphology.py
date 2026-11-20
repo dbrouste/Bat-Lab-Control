@@ -1,0 +1,263 @@
+"""Read-only V4 candidate parameter screen on frozen calibration (no tracking).
+
+Uses the pinned original extractor, exact V4 branch filters, original NMS and
+original candidate matcher. Compares all validated positive references and all
+explicit no_chirp recordings; never reads held-out test audio or changes inputs.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter, defaultdict
+import csv
+import json
+from pathlib import Path
+import sys
+
+from replay_missed_candidates import (
+    LAB_SHA, PROCESSING_SHA, MANIFEST_SHA,
+    sha256_file, safe_calibration, snr_group, output_csv,
+)
+
+VARIANTS = {
+    "baseline_w1.33_nms20": (1.33, 20.0),
+    "w1.0_nms20": (1.0, 20.0),
+    "w0.85_nms20": (0.85, 20.0),
+    "w1.33_nms12": (1.33, 12.0),
+    "w1.33_nms6": (1.33, 6.0),
+    "w1.0_nms12": (1.0, 12.0),
+}
+BASELINE = "baseline_w1.33_nms20"
+
+
+def load_inputs(args):
+    dataset = args.dataset.resolve()
+    with args.report.open(encoding="utf-8-sig") as fh:
+        report = json.load(fh)
+    meta = report["metadata"]
+    frozen = meta["frozen_dataset"]
+    if (meta.get("status") != "complete"
+            or frozen.get("partition") != "calibration"
+            or frozen.get("hashes_verified") is not True
+            or frozen.get("manifest_sha256") != MANIFEST_SHA
+            or meta.get("laboratory_git", {}).get("git_commit") != LAB_SHA
+            or meta.get("algorithm_git", {}).get("git_commit") != PROCESSING_SHA):
+        raise ValueError("Benchmark provenance invalid for fixed calibration")
+    if Path(frozen["dataset"]).resolve() != dataset:
+        raise ValueError("Frozen dataset differs from benchmark report")
+    if args.output.resolve().is_relative_to(dataset) or args.output.exists():
+        raise ValueError("Output must be new and outside the dataset")
+
+    manifest = dataset / "manifest.csv"
+    if sha256_file(manifest) != MANIFEST_SHA:
+        raise ValueError("Manifest hash mismatch")
+    expected = {r["file"]: r for r in report["per_file"]}
+    if len(expected) != report["totals"]["files_evaluated"] or report["totals"]["files_missing"]:
+        raise ValueError("Benchmark incomplete or duplicate rows")
+    selected = {}
+    with manifest.open(encoding="utf-8-sig", newline="") as fh:
+        for row in csv.DictReader(fh):
+            if row.get("partition") == "calibration" and row["dataset_wav"] in expected:
+                selected[row["dataset_wav"]] = row
+    if set(selected) != set(expected):
+        raise ValueError("Frozen calibration cohort does not match report")
+    return report, selected, expected
+
+
+def main():
+    p = argparse.ArgumentParser()
+    for name in ("report", "dataset", "lab", "processing", "output"):
+        p.add_argument("--" + name, type=Path, required=True)
+    args = p.parse_args()
+    report, selected, previous = load_inputs(args)
+    meta = report["metadata"]
+
+    sys.path.insert(0, str(args.lab.resolve()))
+    sys.path.insert(0, str(args.processing.resolve()))
+    import numpy as np
+    import soundfile as sf
+    from bat_analysis.detection import (
+        _extract_candidates, _time_freq_nms, detect_candidates_snr_blobs,
+    )
+    from benchmark.reassignment_detector_seeds import (
+        _manual_annotations, match_candidates,
+    )
+    from laboratory.runner import remove_excluded_references
+    from laboratory.dataset import stable_hash
+
+    if not Path(sys.modules["benchmark.reassignment_detector_seeds"].__file__).resolve(
+    ).is_relative_to(args.processing.resolve()):
+        raise ValueError("Unexpected detector module")
+    if not Path(sys.modules["chirp_geometry"].__file__).resolve(
+    ).is_relative_to(args.lab.resolve()):
+        raise ValueError("Unexpected geometry module")
+
+    detail_by_file = defaultdict(list)
+    for d in report["details"]:
+        detail_by_file[d["file"]].append(d)
+
+    variants = {n: Counter() for n in VARIANTS}
+    changes = []
+    checked_files = 0
+    annotation_cache = {}
+    for name in sorted(selected):
+        row = selected[name]
+        wav = safe_calibration(args.dataset, row["dataset_wav"], "calibration/wav/")
+        ann = safe_calibration(args.dataset, row["dataset_json"], "calibration/annotations/")
+        if sha256_file(wav).lower() != str(row["wav_sha256"]).lower():
+            raise ValueError("WAV hash changed")
+        if ann not in annotation_cache:
+            if sha256_file(ann).lower() != str(row["json_sha256"]).lower():
+                raise ValueError("Annotation JSON hash changed")
+            with ann.open(encoding="utf-8-sig") as fh:
+                annotation_cache[ann] = json.load(fh)
+        record = remove_excluded_references(
+            {name: annotation_cache[ann]["files"][wav.name]}
+        )[0][name]
+        if stable_hash(record) != meta["input_fingerprints"][name]["annotation_sha256"]:
+            raise ValueError("Annotation content no longer matches benchmark")
+        manual = _manual_annotations(record)
+        reference = detail_by_file[name]
+        if [str(m[0]) for m in manual] != [str(d.get("chirp_id")) for d in reference]:
+            raise ValueError("Manual reference identity changed")
+        negative = previous[name].get("reference_class") == "reviewed_no_chirp"
+        if negative != (record.get("review_status") == "no_chirp"):
+            raise ValueError("Explicit negative label changed")
+        if negative and manual:
+            raise ValueError("No chirp WAV has a validated manual chirp")
+        if not negative and not manual:
+            raise ValueError("Unknown/unlabeled WAV must not be scored as negative")
+
+        y, sr = sf.read(wav, always_2d=False)
+        if y.ndim == 2:
+            y = np.mean(y, axis=1)
+        kw = dict(percentile_q=96.0, fmin=20000, fmax=150000, n_fft=512, hop=128)
+        raw10 = _extract_candidates(y, int(sr), snr_threshold_db=10.0, **kw)
+        raw9 = _extract_candidates(y, int(sr), snr_threshold_db=9.0, **kw)
+        common_general = [
+            {**c, "detector_branch": "general"} for c in raw10
+            if int(c["size"]) > 10
+            and float(c["height_hz"]) > 5000.0
+            and float(c["slope_hz_per_ms"]) <= -500.0
+        ]
+        low_v4 = [
+            {**c, "detector_branch": "lowfreq"} for c in raw9
+            if float(c["f_high"]) <= 45000.0
+            and int(c["size"]) > 10
+            and float(c["height_hz"]) >= 2000.0
+            and float(c["width_ms"]) >= 3.0
+            and -1500.0 <= float(c["slope_hz_per_ms"]) < 0.0
+        ]
+        maps = {}
+        for label, (width, nms) in VARIANTS.items():
+            general = [c for c in common_general
+                       if float(c["width_ms"]) >= width]
+            candidates = _time_freq_nms(general + low_v4, nms, 25000.0)
+            associations = match_candidates(
+                candidates, manual, geometry_mode="square_normals_v1")
+            mapped = {j: i for i, j in associations}
+            maps[label] = mapped
+            current = variants[label]
+            current["files"] += 1
+            current["negative_wavs"] += int(negative)
+            current["positive_wavs"] += int(not negative)
+            current["positive_candidates" if not negative else "negative_candidates"] += len(candidates)
+            current["negative_alert_wavs"] += int(negative and len(candidates) > 0)
+            current["matched"] += len(associations)
+            for j in mapped:
+                current["matched_" + snr_group(reference[j].get("snr_max_db"))] += 1
+
+            if label == BASELINE:
+                if (len(candidates) != int(previous[name]["candidates"])
+                        or len(associations) != int(previous[name].get("matched", 0))):
+                    raise ValueError("Reconstructed default candidates disagree with benchmark")
+                for j, d in enumerate(reference):
+                    if bool(d.get("detector_matched")) != (j in mapped):
+                        raise ValueError("Default matcher differs on manual reference")
+                    if j in mapped and int(d["candidate_index"]) != mapped[j]:
+                        raise ValueError("Default matcher candidate indices differ")
+
+        base = maps[BASELINE]
+        for label in VARIANTS:
+            if label == BASELINE:
+                continue
+            alt = maps[label]
+            for j in sorted(set(alt) ^ set(base)):
+                d = reference[j]
+                kind = "recovered" if j in alt else "lost"
+                variants[label][kind + "_" + snr_group(d.get("snr_max_db"))] += 1
+                changes.append({
+                    "variant": label,
+                    "change": kind,
+                    "dataset_wav": name,
+                    "original_wav": row.get("source_wav", ""),
+                    "original_json": row.get("source_json", ""),
+                    "chirp_id": str(d.get("chirp_id")),
+                    "snr_db": d.get("snr_max_db"),
+                    "snr_group": snr_group(d.get("snr_max_db")),
+                    "manual_review": "pending",
+                })
+        checked_files += 1
+
+    baseline = variants[BASELINE]
+    if (baseline["matched"] != report["totals"]["matched"]
+            or baseline["negative_candidates"]
+               != report["totals"]["reviewed_no_chirp"]["candidate_alerts"]
+            or baseline["negative_alert_wavs"]
+               != report["totals"]["reviewed_no_chirp"]["wavs_with_candidate_alert"]
+            or baseline["files"] != report["totals"]["files_evaluated"]):
+        raise ValueError("Screen baseline does not exactly reproduce frozen benchmark")
+    results = []
+    for label, (width, nms) in VARIANTS.items():
+        c = variants[label]
+        results.append({
+            "variant": label,
+            "general_width_min_ms": width,
+            "nms_window_ms": nms,
+            "matched": c["matched"],
+            "matched_high_snr": c["matched_high_ge35"],
+            "matched_medium_snr": c["matched_medium_15to35"],
+            "matched_low_snr": c["matched_low_le15"],
+            "recovered_high": c["recovered_high_ge35"],
+            "lost_high": c["lost_high_ge35"],
+            "recovered_medium": c["recovered_medium_15to35"],
+            "lost_medium": c["lost_medium_15to35"],
+            "positive_candidates": c["positive_candidates"],
+            "negative_alert_wavs": c["negative_alert_wavs"],
+            "negative_candidates": c["negative_candidates"],
+            "safe_gates_pass": (
+                c["lost_high_ge35"] == 0
+                and c["negative_alert_wavs"] <= baseline["negative_alert_wavs"]
+                and c["negative_candidates"] <= baseline["negative_candidates"]
+            ),
+        })
+    out = args.output
+    out.mkdir(parents=True, exist_ok=False)
+    fields = list(results[0])
+    output_csv(out / "candidate_variant_results.csv", results, fields)
+    output_csv(out / "candidate_variant_changed_references.csv", changes, [
+        "variant", "change", "dataset_wav", "original_wav", "original_json",
+        "chirp_id", "snr_db", "snr_group", "manual_review",
+    ])
+    summary = {
+        "schema_version": 1,
+        "dataset": "frozen calibration only",
+        "checked_wavs": checked_files,
+        "positive_reference_total": len(report["details"]),
+        "lab_sha": LAB_SHA, "detector_sha": PROCESSING_SHA,
+        "variants": results,
+        "scientific_limitation": (
+            "This is candidate matching only; no trajectory tracking. "
+            "Review newly associated candidates acoustically before treating "
+            "them as recovered chirps. Positives are not exhaustively annotated. "
+            "No chirp cohort measures candidate alerts, not final false tracks."
+        ),
+    }
+    (out / "summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
+        encoding="utf-8")
+    print("CANDIDATE_SCREEN_RESULT: " + json.dumps(
+        summary, separators=(",", ":"), ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
