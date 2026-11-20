@@ -1,0 +1,104 @@
+param()
+
+$ErrorActionPreference = 'Stop'
+$allowed = @('smoke','geometry','all','codex-review','baseline-verify')
+$cwd = (Get-Location).Path
+$reportDir = Join-Path $env:RUNNER_TEMP ("chat-command-" + $env:GITHUB_RUN_ID)
+New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
+$state = [ordered]@{
+    schema_version = 1
+    kind = 'chat-control'
+    mode = $null
+    request_file = $null
+    status = 'failed'
+    baseline_sha = $null
+    test_exit_code = $null
+    message = $null
+}
+
+try {
+    if ($env:GITHUB_EVENT_NAME -ne 'push' -or $env:GITHUB_REF -ne 'refs/heads/main') {
+        throw 'Only a push on the private control main branch can trigger this workflow.'
+    }
+    [string[]]$added = @(& git diff --name-only --diff-filter=A 'HEAD^' HEAD -- 'control/requests/')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not inspect triggering commit.' }
+    $added = @($added | Where-Object { $_ -and $_.Trim() })
+    if ($added.Count -ne 1) { throw 'Expected exactly one newly created command file in the triggering commit.' }
+    $requestPath = $added[0].Replace('\','/')
+    if ($requestPath -notmatch '^control/requests/[a-z0-9_-]+[.]json$') {
+        throw 'Invalid command file name.'
+    }
+    $request = Get-Content -Raw -LiteralPath $requestPath | ConvertFrom-Json
+    [string[]]$keys = @($request.PSObject.Properties.Name)
+    if (@($keys | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -gt 0) {
+        throw 'Command has unsupported fields.'
+    }
+    if ($request.schema_version -ne 1 -or $request.mode -notin $allowed) {
+        throw 'Unsupported command schema or mode.'
+    }
+    $mode = [string]$request.mode
+    $state.mode = $mode
+    $state.request_file = $requestPath
+    Write-Host "CHAT_COMMAND: file=$requestPath mode=$mode"
+
+    if ($mode -eq 'baseline-verify') {
+        # This SHA is the source commit of draft PR #2. Never use the unverified
+        # working tree for this comparison and never modify the user's local clone.
+        $expected = '91f4922757c381418011ffe4a89b021778f5c846'
+        $work = Join-Path $reportDir 'laboratory-baseline'
+        $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+        if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
+            throw 'Existing lab venv is missing.'
+        }
+        & git clone --quiet --depth 1 --no-tags --branch develop 'https://github.com/dbrouste/Bat-Chirp-Laboratory.git' $work
+        if ($LASTEXITCODE -ne 0) { throw 'Failed to clone baseline source.' }
+        Push-Location -LiteralPath $work
+        try {
+            $headSha = (& git rev-parse HEAD).Trim()
+            $state.baseline_sha = $headSha
+            if ($headSha -ne $expected) {
+                throw "Baseline commit moved; expected $expected, got $headSha"
+            }
+            Write-Host "BASELINE_SHA: $headSha"
+            & $python -m pytest -q 'tests/test_local_campaign.py::test_threshold_sweep_reuses_scores_without_reanalysis'
+            $state.test_exit_code = $LASTEXITCODE
+            if ($LASTEXITCODE -eq 0) {
+                $state.status = 'baseline-test-passed'
+            }
+            elseif ($LASTEXITCODE -eq 1) {
+                $state.status = 'baseline-test-failed'
+            }
+            else {
+                throw "Pytest failed unexpectedly with exit code $LASTEXITCODE"
+            }
+        }
+        finally { Pop-Location }
+        Write-Host "BASELINE_RESULT: $($state.status)"
+    }
+    else {
+        & (Join-Path $cwd 'scripts\run-agent.ps1') -Mode $mode -ReportDir (Join-Path $reportDir 'lab-report')
+        $state.test_exit_code = $LASTEXITCODE
+        if ($LASTEXITCODE -ne 0) { throw "Existing runner mode '$mode' failed with exit code $LASTEXITCODE." }
+        $state.status = 'passed'
+    }
+}
+catch {
+    $state.message = $_.Exception.Message
+    Write-Host "CHAT_COMMAND_ERROR: $($state.message)"
+}
+finally {
+    $stateFile = Join-Path $reportDir 'command-result.json'
+    $state | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $stateFile -Encoding UTF8
+    Write-Host "CHAT_COMMAND_RESULT: $($state | ConvertTo-Json -Compress -Depth 5)"
+    if ($env:GITHUB_STEP_SUMMARY) {
+        '### Bat Lab chat control' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+        "- Request: $($state.request_file)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+        "- Mode: $($state.mode)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+        "- Status: $($state.status)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+        "- Baseline SHA: $($state.baseline_sha)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+        "- Test exit code: $($state.test_exit_code)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+        if ($state.message) { "- Error: $($state.message)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY }
+    }
+}
+if ($state.status -eq 'failed') { exit 1 }
+exit 0
