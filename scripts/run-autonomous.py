@@ -345,7 +345,13 @@ def pytest_failure_diagnostic(output: str) -> str:
 
 def pytest(repo: Path, python: str, output: Path, *, candidate: bool = False) -> None:
     # Reuse existing .venv, no install / lock file changes / dataset path required.
-    result = subprocess.run([python, "-B", "-m", "pytest", "-q", "tests"], cwd=repo,
+    # Isolate pytest tmp_path files from the guarded source checkout.
+    # Each test invocation uses a unique path in the runner cycle directory.
+    test_temp = output.parent / (output.stem + "-pytest-tmp")
+    if test_temp.exists():
+        raise RuntimeError(f"Pytest temporary directory already exists: {test_temp}")
+    result = subprocess.run([python, "-B", "-m", "pytest", "-q",
+                             "--basetemp", str(test_temp), "tests"], cwd=repo,
                 env=safe_env(), text=True, capture_output=True, encoding="utf-8",
                 errors="replace", timeout=900, check=False)
     output.write_text(result.stdout[-40000:] + "\n" + result.stderr[-4000:], encoding="utf-8")
