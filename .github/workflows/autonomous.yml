@@ -25,8 +25,10 @@ jobs:
           persist-credentials: false
       - name: Self-test autonomy guardrails
         shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
         run: |
-          & python -m unittest discover -s tests -p test_autonomy_controller.py -v
+          & (Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe') -B -m unittest discover -s tests -p test_autonomy_controller.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Five-cycle bounded auto-development with static gates
         shell: powershell
