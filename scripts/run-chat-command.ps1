@@ -1,7 +1,7 @@
 param()
 
 $ErrorActionPreference = 'Stop'
-$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check','geometry-develop-check','geometry-compare-pilot','geometry-compare-full','triage-missed-calibration','replay-missed-candidates','matcher-threshold-sensitivity','high-snr-stage-audit','candidate-width-nms-screen')
+$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check','geometry-develop-check','geometry-compare-pilot','geometry-compare-full','triage-missed-calibration','replay-missed-candidates','matcher-threshold-sensitivity','high-snr-stage-audit','candidate-width-nms-screen','candidate-morphology')
 $cwd = (Get-Location).Path
 $reportDir = Join-Path $env:RUNNER_TEMP ("chat-command-" + $env:GITHUB_RUN_ID)
 New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
@@ -41,7 +41,7 @@ try {
     $state.request_file = $requestPath
     Write-Host "CHAT_COMMAND: file=$requestPath mode=$mode"
 
-    if ($mode -in @('replay-missed-candidates','matcher-threshold-sensitivity','high-snr-stage-audit','candidate-width-nms-screen')) {
+    if ($mode -in @('replay-missed-candidates','matcher-threshold-sensitivity','high-snr-stage-audit','candidate-width-nms-screen','candidate-morphology')) {
         $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
         $toolbox = Split-Path -Parent $env:BATLAB_REPO_PATH
         $dataRoot = Join-Path (Split-Path -Parent $toolbox) 'Python-data'
@@ -56,6 +56,9 @@ try {
         }
         if ($mode -eq 'candidate-width-nms-screen') {
             $output = Join-Path $dataRoot 'lab-geometry-comparisons\run-44668877700\candidate-width-nms-screen-v1'
+        }
+        if ($mode -eq 'candidate-morphology') {
+            $output = Join-Path $dataRoot 'lab-geometry-comparisons\run-44668877700\candidate-morphology-v1'
         }
         $processing = Join-Path $toolbox 'bat_full_spectrum_processing'
         if (-not (Test-Path $source -PathType Leaf)) { throw 'Pinned calibration report missing' }
@@ -81,7 +84,9 @@ try {
         $extra = @()
         if ($mode -eq 'matcher-threshold-sensitivity') { $extra += '--sensitivity' }
         if ($mode -eq 'high-snr-stage-audit') { $extra += '--stage-audit' }
-        if ($mode -eq 'candidate-width-nms-screen') {
+        if ($mode -eq 'candidate-morphology') {
+            & $python -B (Join-Path $cwd 'scripts\compare_candidate_morphology.py') --report $source --dataset $dataset --lab $lab --processing $detector --output $output
+        } elseif ($mode -eq 'candidate-width-nms-screen') {
             & $python -B (Join-Path $cwd 'scripts\screen_candidate_variants.py') --report $source --dataset $dataset --lab $lab --processing $detector --output $output
         } else {
             & $python -B (Join-Path $cwd 'scripts\replay_missed_candidates.py') --report $source --dataset $dataset --lab $lab --processing $detector --output $output @extra
