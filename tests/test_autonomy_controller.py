@@ -190,6 +190,71 @@ class GuardTests(unittest.TestCase):
             self.assertNotEqual(original,
                 autonomy.file_fingerprints(repo, ["laboratory/report.py"]))
 
+    def test_quarantine_known_html_atomic_task(self):
+        plan = {
+            "goal": "Make laboratory/report.py save HTML atomically",
+            "reason": "A temporary file replacement prevents truncated reports",
+        }
+        why = autonomy.blocked_goal_reason(plan, [])
+        self.assertIn("quarantined", why)
+        self.assertIsNone(autonomy.blocked_goal_reason({
+            "goal": "Escape HTML report labels in hover details",
+            "reason": "Literal HTML identifiers may contain markup characters",
+        }, []))
+
+    def test_planner_retries_known_blocked_task_and_selects_alternative(self):
+        blocked = {
+            "goal": "Write HTML atomically via temporary-file replacement",
+            "reason": "A partial-write can truncate the original report",
+        }
+        alternate = {
+            "goal": "Preserve generator records for CSV export",
+            "reason": "Single-use iterable rows disappear on a second pass",
+        }
+        record = {}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                autonomy, "codex", side_effect=[
+                    json.dumps(blocked), json.dumps(alternate)]
+                ) as mock_codex:
+            plan = autonomy.plan_with_retry(Path(tmp), "safe task", Path(tmp),
+                                            record, [])
+            self.assertEqual(plan, alternate)
+            self.assertEqual(record["planner_attempts"], 2)
+            self.assertEqual(len(record["planner_blocked_reasons"]), 1)
+            self.assertIn("DIFFERENT safe maintenance task",
+                          mock_codex.call_args.args[1])
+
+    def test_planner_can_abstain_when_only_task_is_quarantined(self):
+        proposal = {"goal": "No further safe maintenance changes",
+                    "reason": "Atomic HTML replacement remains incompatible with worker file mocks"}
+        self.assertIsNone(autonomy.blocked_goal_reason(proposal, []))
+
+    def test_planner_skips_already_rejected_goal(self):
+        goal = "Fix cleanup on failed report generation"
+        proposal = {"goal": goal, "reason": "Failure leaks report resources"}
+        self.assertIn("already rejected", autonomy.blocked_goal_reason(
+            proposal, [goal]))
+
+    def test_candidate_test_failures_are_distinct_from_baseline_failures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(autonomy.subprocess, "run", return_value=SimpleNamespace(
+                    stdout="FAILED tests/test_example.py::test_case",
+                    stderr="", returncode=1)):
+                output = Path(tmp) / "pytest.log"
+                with self.assertRaises(autonomy.CandidateTestsFailed):
+                    autonomy.pytest(Path(tmp), "python", output, candidate=True)
+                with self.assertRaises(RuntimeError) as ctx:
+                    autonomy.pytest(Path(tmp), "python", output)
+                self.assertNotIsInstance(ctx.exception,
+                                         autonomy.CandidateTestsFailed)
+
+    def test_review_rejection_is_categorized(self):
+        with self.assertRaises(autonomy.CandidateReviewRejected):
+            autonomy.require_review_approval(json.dumps({
+                "approved": False,
+                "reason": "The new test does not protect the failure path",
+            }))
+
     def test_configuration_cannot_increase_code_scope(self):
         self.assertNotIn("laboratory/transverse_ridge.py", autonomy.MODIFIABLE)
         self.assertNotIn("laboratory/dataset.py", autonomy.MODIFIABLE)

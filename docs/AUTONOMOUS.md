@@ -113,6 +113,33 @@ Les changements des cycles déjà fusionnés restent dans `develop`.
 Le contrôleur n'affaiblit pas les assertions et ne fusionne jamais
 un patch dont les tests échouent.
 
+## Rejet sûr d'une proposition et poursuite des autres cycles
+
+Lorsqu'une correction a épuisé ses deux tentatives supplémentaires
+**uniquement parce que les tests du candidat échouent ou que le relecteur
+indépendant la refuse**, cette proposition est rejetée et **aucune PR n'est
+fusionnée**. L'orchestrateur peut passer au cycle suivant, depuis un
+**nouveau checkout de `develop`**, avec baseline pytest complète.
+Il évite de reproposer le même objectif rejeté pendant ce run.
+
+Une violation de périmètre, des fichiers ou branches altérés, un test de
+baseline échoué, ou une erreur inattendue **arrête toujours le run en erreur**.
+Les règles de validation ne sont ni affaiblies ni ignorées.
+
+**Quarantaine temporaire :** l'écriture HTML atomique par fichier temporaire
+est exclue des idées de maintenance automatiques. Les tests de régression
+`test_review_worker_regressions.py` substituent une écriture en mémoire à
+`Path.write_text`; une opération réelle `os.replace` n'y est pas
+compatible. Toute révision de ce comportement nécessite une adaptation
+explicite des fixtures et une revue indépendante, non une suppression des tests.
+
+Un run ayant fusionné des changements puis rejeté un autre candidat est
+rapporté `partial_success`, avec compteurs `merged_cycles` et
+`rejected_cycles`, **sans présenter le changement rejeté comme une réussite**.
+Si aucun candidat n'a été accepté et que tous les cycles ont échoué, le run
+reste en erreur (`no_accepted_candidates`). Le choix explicite
+`No further safe maintenance changes` est toujours autorisé.
+
 ## Limites de la V1
 
 L'agent ne pilote pas encore la recherche d'harmoniques, la suppression
