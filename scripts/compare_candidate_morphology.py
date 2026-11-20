@@ -338,10 +338,41 @@ def main():
                 and c["negative_candidates"] <= baseline["negative_candidates"]
             ),
         })
+    baseline_result = next(r for r in results if r["variant"] == BASELINE)
+    for label in TARGETS:
+        trial = next(r for r in results if r["variant"] == label)
+        if delta[label]["recovered_positive"] != (
+            trial["recovered_high"] + trial["recovered_medium"]
+            + trial.get("recovered_low", 0)
+        ):
+            raise ValueError("Recovered candidate count differs from prior screen")
+        expected = trial["negative_candidates"] - baseline_result["negative_candidates"]
+        if (delta[label]["added_candidates_negative"]
+                - delta[label]["removed_candidates_negative"] != expected):
+            raise ValueError("New negative candidate delta differs from prior screen")
+    morphology_summary = {
+        label: {
+            "delta": dict(delta[label]),
+            "recovered_positives": distribution(
+                morph[label + "|recovered_positive"]),
+            "additional_no_chirp": distribution(
+                morph[label + "|added_negative"]),
+        } for label in TARGETS
+    }
+    reference_cohorts = {
+        "baseline_matched_positives": distribution(
+            morph["baseline|matched_positive_candidates"]),
+        "baseline_no_chirp_candidates": distribution(
+            morph["baseline|negative_candidates"]),
+    }
     out = args.output
     out.mkdir(parents=True, exist_ok=False)
     fields = list(results[0])
     output_csv(out / "candidate_variant_results.csv", results, fields)
+    output_csv(out / "candidate_morphology_individual.csv", morphology_rows, [
+        "variant", "cohort", "dataset_wav", "original_wav", "original_json",
+        "chirp_id", "snr_db", "detector_branch", "time_mid_s", *FEATURES,
+    ])
     output_csv(out / "candidate_variant_changed_references.csv", changes, [
         "variant", "change", "dataset_wav", "original_wav", "original_json",
         "chirp_id", "snr_db", "snr_group", "manual_review",
@@ -353,7 +384,13 @@ def main():
         "positive_reference_total": len(report["details"]),
         "lab_sha": LAB_SHA, "detector_sha": PROCESSING_SHA,
         "variants": results,
+        "morphology": morphology_summary,
+        "reference_cohorts": reference_cohorts,
         "scientific_limitation": (
+            "The two cohorts are not exchangeable classification samples; "
+            "manual positives are chirp-level annotations while no_chirp "
+            "recordings are labeled at WAV level. This is candidate-only, "
+            "without tracking, independent validation, or physical proof. "
             "This is candidate matching only; no trajectory tracking. "
             "Review newly associated candidates acoustically before treating "
             "them as recovered chirps. Positives are not exhaustively annotated. "
@@ -363,7 +400,7 @@ def main():
     (out / "summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
         encoding="utf-8")
-    print("CANDIDATE_SCREEN_RESULT: " + json.dumps(
+    print("CANDIDATE_MORPHOLOGY_RESULT: " + json.dumps(
         summary, separators=(",", ":"), ensure_ascii=False))
 
 
