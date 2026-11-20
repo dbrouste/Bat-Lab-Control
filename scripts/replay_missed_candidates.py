@@ -62,6 +62,7 @@ def main():
     cli.add_argument("--lab", required=True, type=Path)
     cli.add_argument("--processing", required=True, type=Path)
     cli.add_argument("--output", required=True, type=Path)
+    cli.add_argument("--sensitivity", action="store_true", help="Test candidate matching thresholds only")
     args = cli.parse_args()
 
     dataset = args.dataset.resolve()
@@ -130,6 +131,7 @@ def main():
     counts = Counter()
     matched_replay = 0
     candidate_count_replay = 0
+    sensitivity = defaultdict(Counter)
     for name in sorted(missed):
         row = selected[name]
         wav = safe_calibration(dataset, name, "calibration/wav/")
@@ -179,6 +181,26 @@ def main():
         claimed = {i: j for i, j in matches}
         matched_replay += len(matches)
         candidate_count_replay += len(candidates)
+
+        if args.sensitivity:
+            for slack in (1.5, 3.0):
+                for radius in (18.0, 22.0, 30.0):
+                    label = f"slack_{slack:g}_radius_{radius:g}"
+                    alternative = match_candidates(
+                        candidates, manual, geometry_mode="square_normals_v1",
+                        time_slack_ms=slack, max_seed_error_khz=radius)
+                    alternative_mapping = {ref: peak for peak, ref in alternative}
+                    if slack == 1.5 and radius == 18.0 and alternative_mapping != mapping:
+                        raise ValueError("Explicit default candidate matcher does not reproduce baseline")
+                    result = sensitivity[label]
+                    result["total_matched"] += len(alternative)
+                    result["newly_matched"] += len(set(alternative_mapping) - set(mapping))
+                    result["previously_matched_now_missing"] += len(set(mapping) - set(alternative_mapping))
+                    result["existing_candidate_switched"] += sum(
+                        alternative_mapping[ref] != mapping[ref]
+                        for ref in mapping.keys() & alternative_mapping.keys())
+                    for ref in alternative_mapping.keys() - mapping.keys():
+                        result["new_" + snr_group(all_details[ref].get("snr_max_db"))] += 1
 
         for j, (chirp_id, t, f, _curve) in enumerate(manual):
             if j in mapping:
@@ -247,6 +269,7 @@ def main():
         "replayed_candidates_in_selected_wavs": candidate_count_replay,
         "replayed_matched_in_selected_wavs": matched_replay,
         "missed_total": len(cases),
+        "threshold_sensitivity": {label: dict(stats) for label, stats in sorted(sensitivity.items())} if args.sensitivity else None,
         "by_snr_and_reason": {
             group: {reason: counts[(group, reason)] for reason in (
                 "no_peak_in_annotated_time_window",
@@ -270,6 +293,14 @@ def main():
         "wav_candidate_count", "peaks_in_time_window", "peaks_after_center_gate",
         "peaks_within_18_khz_eq", "eligible_used_by_other_manual",
         "nearest_time_eligible_distance_khz_eq", "review_decision"])
+    if args.sensitivity:
+        output_csv(args.output / "matching_sensitivity.csv",
+                   [{"variant": label, **dict(stats)}
+                    for label, stats in sorted(sensitivity.items())],
+                   ["variant", "total_matched", "newly_matched",
+                    "new_high_ge35", "new_medium_15to35",
+                    "new_low_le15", "new_unknown",
+                    "previously_matched_now_missing", "existing_candidate_switched"])
     (args.output / "summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print("CHIRP_CANDIDATE_GATE_SUMMARY: " + json.dumps(
