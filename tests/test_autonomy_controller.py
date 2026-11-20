@@ -67,6 +67,23 @@ class GuardTests(unittest.TestCase):
             autonomy.parse_plan(json.dumps({"goal": "safe", "reason": "reason"}))
         self.assertEqual(autonomy.parse_plan(json.dumps({"goal": "Fix deterministic recovery logic", "reason": "A missed status breaks resumption"}))["goal"], "Fix deterministic recovery logic")
 
+    def test_scientific_ast_protected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            self.setup_repo(repo)
+            head = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+            (repo / "laboratory/local_campaign.py").write_text("x = 2\n")
+            with self.assertRaisesRegex(ValueError, "Protected campaign"):
+                autonomy.protect_scientific_code(repo, head)
+
+    def test_benign_report_change_does_not_change_campaign_scoring(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            self.setup_repo(repo)
+            head = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+            (repo / "laboratory/report.py").write_text("x = 2\n")
+            autonomy.protect_scientific_code(repo, head)
+
     def test_configuration_cannot_increase_code_scope(self):
         self.assertNotIn("laboratory/transverse_ridge.py", autonomy.MODIFIABLE)
         self.assertNotIn("laboratory/dataset.py", autonomy.MODIFIABLE)
