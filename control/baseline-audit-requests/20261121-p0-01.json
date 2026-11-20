@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "scientific-baseline-p0",
+  "note": "One-shot calibration-only baseline replay, strict P0 provenance and per-chirp comparison; never open test WAV/JSON."
+}
