@@ -48,8 +48,10 @@ Aucune action n'est exécutée en arrière-plan par cette conversation.
   de budget interne ; les limites restent codées dans le contrôleur.
 - Checkout neuf de `develop` dans le répertoire temporaire du runner ;
   le clone local existant et les WAV/JSON originaux ne sont pas modifiés.
-- Modifications de code permises : `laboratory/local_campaign.py` et
-  `laboratory/report.py` uniquement, plus **nouveaux** tests
+- Modifications de code permises : `laboratory/report.py` et les
+  seuls helpers `connect_db` / `save_reports` de
+  `laboratory/local_campaign.py`. Le reste de ce module est comparé par
+  AST à la baseline (imports, constantes, score, protocole figés), plus **nouveaux** tests
   `tests/test_autonomy_*.py`. Modification/suppression d'un test existant
   refusée. Maximum 5 fichiers, 300 lignes ajoutées et 100 supprimées.
 - Baseline pytest **verte** avant toute modification ; nouveau passage
