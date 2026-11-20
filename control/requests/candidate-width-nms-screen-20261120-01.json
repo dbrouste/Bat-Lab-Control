@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "candidate-width-nms-screen",
+  "note": "Read-only candidate-only screen of pinned V4 widths 1.33/1.0/0.85 ms and NMS 20/12/6 ms over all 37 positive +203 reviewed no_chirp calibration WAV. Require baseline exact replay; no held-out test; outputs locally."
+}
