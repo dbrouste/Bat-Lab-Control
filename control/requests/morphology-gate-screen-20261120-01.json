@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "morphology-gate-screen",
+  "note": "Evaluate preregistered simple morphology feature gates on candidate rows from pinned full calibration; no WAV reads, no detector modifications, no test partition."
+}
