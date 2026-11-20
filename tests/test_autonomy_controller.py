@@ -105,6 +105,15 @@ class GuardTests(unittest.TestCase):
             autonomy.require_review_approval(json.dumps(
                 {"approved": True, "reason": "OK"}))
 
+    def test_fingerprint_detects_same_file_mutation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            self.setup_repo(repo)
+            original = autonomy.file_fingerprints(repo, ["laboratory/report.py"])
+            (repo / "laboratory/report.py").write_text("x = 2\n", encoding="utf-8")
+            self.assertNotEqual(original,
+                autonomy.file_fingerprints(repo, ["laboratory/report.py"]))
+
     def test_configuration_cannot_increase_code_scope(self):
         self.assertNotIn("laboratory/transverse_ridge.py", autonomy.MODIFIABLE)
         self.assertNotIn("laboratory/dataset.py", autonomy.MODIFIABLE)
