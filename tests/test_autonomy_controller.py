@@ -1,6 +1,7 @@
 """Tests of the hard boundary: only small production fixes + new tests pass."""
 import importlib.util
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -254,6 +255,21 @@ class GuardTests(unittest.TestCase):
                 "approved": False,
                 "reason": "The new test does not protect the failure path",
             }))
+
+    def test_batch_scope_keeps_true_run_identity(self):
+        with patch.dict(os.environ, {"BATLAB_BATCH": "trial-5"}):
+            self.assertEqual(autonomy.validated_batch(), "trial-5")
+        with patch.dict(os.environ, {"BATLAB_BATCH": "extend-1"}):
+            self.assertEqual(autonomy.validated_batch(), "extend-1")
+        with patch.dict(os.environ, {"BATLAB_BATCH": ""}):
+            self.assertEqual(autonomy.validated_batch(), "")
+
+    def test_batch_scope_rejects_unsafe_identifiers(self):
+        for value in ("../unsafe", "X", "space in name", "name/dir", "x" * 25):
+            with self.subTest(value=value):
+                with patch.dict(os.environ, {"BATLAB_BATCH": value}):
+                    with self.assertRaises(ValueError):
+                        autonomy.validated_batch()
 
     def test_configuration_cannot_increase_code_scope(self):
         self.assertNotIn("laboratory/transverse_ridge.py", autonomy.MODIFIABLE)
