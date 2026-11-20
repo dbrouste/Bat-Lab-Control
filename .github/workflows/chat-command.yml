@@ -1,0 +1,38 @@
+name: Bat Lab - chat command queue
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'control/requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-chat-queue
+  cancel-in-progress: false
+
+jobs:
+  chat-command:
+    name: Execute allowlisted private lab command
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 45
+    steps:
+      - name: Checkout private control at triggering commit
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Verify and execute bounded request
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+        run: |
+          & .\scripts\run-chat-command.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # GitHub Actions storage quota is saturated. The step summary and logs
+      # contain the machine-readable CHAT_COMMAND_RESULT line without artifacts.
