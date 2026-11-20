@@ -23,6 +23,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Self-test autonomy guardrails
+        shell: powershell
+        run: |
+          & python -m unittest discover -s tests -p test_autonomy_controller.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Five-cycle bounded auto-development with static gates
         shell: powershell
         env:
