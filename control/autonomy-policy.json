@@ -1,6 +1,6 @@
 {
   "schema": 1,
   "enabled": true,
-  "max_cycles": 1,
+  "max_cycles": 3,
   "max_retries": 2
 }
