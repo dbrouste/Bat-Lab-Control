@@ -224,6 +224,11 @@ class GuardTests(unittest.TestCase):
             self.assertIn("DIFFERENT safe maintenance task",
                           mock_codex.call_args.args[1])
 
+    def test_planner_can_abstain_when_only_task_is_quarantined(self):
+        proposal = {"goal": "No further safe maintenance changes",
+                    "reason": "Atomic HTML replacement remains incompatible with worker file mocks"}
+        self.assertIsNone(autonomy.blocked_goal_reason(proposal, []))
+
     def test_planner_skips_already_rejected_goal(self):
         goal = "Fix cleanup on failed report generation"
         proposal = {"goal": goal, "reason": "Failure leaks report resources"}
