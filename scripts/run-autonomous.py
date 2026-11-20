@@ -416,6 +416,12 @@ def run() -> int:
         print("AUTONOMY_DISABLED: policy kill switch")
         return 0
     cycles, retries = config["max_cycles"], config["max_retries"]
+    # Explicit continuation of the audited 12/15 campaign only; no global cap increase.
+    resume = os.getenv("BATLAB_RESUME_THREE", "")
+    if resume:
+        if resume != "44815813468:12" or validated_batch() != "resume-3":
+            raise ValueError("Unrecognized or mismatched campaign resume request")
+        cycles = 3
     if type(cycles) is not int or not 1 <= cycles <= MAX_CYCLES:
         raise ValueError("max_cycles exceeds hard limit")
     if type(retries) is not int or not 0 <= retries <= MAX_RETRIES:
