@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "candidate-morphology",
+  "note": "Characterize candidate morphology for recovered manually annotated chirps vs additional candidates on 203 reviewed no_chirp WAVs, 240 calibration WAV only, pinned detector; local raw data, aggregate Github logs."
+}
