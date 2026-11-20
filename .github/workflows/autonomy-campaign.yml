@@ -25,7 +25,7 @@ jobs:
   campaign:
     name: Five-cycle trial then two conditional five-cycle batches
     runs-on: [self-hosted, windows, x64, batlab]
-    timeout-minutes: 360
+    timeout-minutes: 420
     steps:
       - name: Checkout trusted private controller
         uses: actions/checkout@v4
