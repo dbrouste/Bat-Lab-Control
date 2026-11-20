@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "candidate-rescue-hybrid",
+  "note": "Read-only full 240 WAV frozen calibration rerun: baseline V4 plus filtered new candidates from NMS6 or width1.0; exact one-to-one matcher, count high/medium recoveries and no_chirp candidate alerts. No trajectory tracking or dataset writes."
+}
