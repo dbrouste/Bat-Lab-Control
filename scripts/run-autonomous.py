@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -142,6 +143,12 @@ def require_review_approval(raw: str) -> str:
     if not decision["approved"]:
         raise ValueError("Independent review rejected change: " + decision["reason"])
     return decision["reason"]
+
+
+def file_fingerprints(repo: Path, files: list[str]) -> dict[str, str]:
+    """Detect same-path modifications by tests or the read-only reviewer."""
+    return {name: hashlib.sha256((repo / name).read_bytes()).hexdigest()
+            for name in files}
 
 
 def parse_plan(raw: str) -> dict:
@@ -297,6 +304,7 @@ useful task remains, choose the goal 'No further safe maintenance changes'.""",
                             raise ValueError("Codex moved Git HEAD")
                         files, new_tests = changed_files(repo)
                         protect_scientific_code(repo, base_sha)
+                        before_tests = file_fingerprints(repo, files)
                         pytest(repo, str(py), cycle_dir / f"candidate-tests-{attempt}.log")
                         # Tests can change the working tree; verify it again.
                         if git(repo, "rev-parse", "HEAD") != base_sha:
@@ -304,6 +312,8 @@ useful task remains, choose the goal 'No further safe maintenance changes'.""",
                         checked_files, checked_tests = changed_files(repo)
                         if (checked_files, checked_tests) != (files, new_tests):
                             raise ValueError("File set changed during tests")
+                        if file_fingerprints(repo, files) != before_tests:
+                            raise ValueError("Candidate files modified by tests")
                         protect_scientific_code(repo, base_sha)
                         # New regression files are untracked, hence invisible to
                         # `git diff`. Explicitly direct the reviewer to read them.
@@ -325,6 +335,8 @@ useful task remains, choose the goal 'No further safe maintenance changes'.""",
                         final_files, final_tests = changed_files(repo)
                         if (final_files, final_tests) != (files, new_tests):
                             raise ValueError("File set changed during independent review")
+                        if file_fingerprints(repo, files) != before_tests:
+                            raise ValueError("Candidate files modified by independent review")
                         protect_scientific_code(repo, base_sha)
                         record["review"] = reason
                         record["files"] = files
