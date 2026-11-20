@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "triage-missed-calibration",
+  "note": "Read pinned 2026-11-20 calibration after/report.json; produce local SNR-stratified missed reference review queues plus reviewed no_chirp candidate ranking; do not read held-out test."
+}
