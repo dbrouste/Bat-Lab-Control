@@ -1,7 +1,7 @@
 param()
 
 $ErrorActionPreference = 'Stop'
-$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check','geometry-develop-check','geometry-compare-pilot','geometry-compare-full','triage-missed-calibration','replay-missed-candidates','matcher-threshold-sensitivity','high-snr-stage-audit','candidate-width-nms-screen','candidate-morphology')
+$allowed = @('smoke','geometry','all','codex-review','baseline-verify','baseline-fix-check','worker-fix-check','geometry-scale-check','geometry-match-check','geometry-develop-check','geometry-compare-pilot','geometry-compare-full','triage-missed-calibration','replay-missed-candidates','matcher-threshold-sensitivity','high-snr-stage-audit','candidate-width-nms-screen','candidate-morphology','morphology-gate-screen')
 $cwd = (Get-Location).Path
 $reportDir = Join-Path $env:RUNNER_TEMP ("chat-command-" + $env:GITHUB_RUN_ID)
 New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
@@ -41,7 +41,20 @@ try {
     $state.request_file = $requestPath
     Write-Host "CHAT_COMMAND: file=$requestPath mode=$mode"
 
-    if ($mode -in @('replay-missed-candidates','matcher-threshold-sensitivity','high-snr-stage-audit','candidate-width-nms-screen','candidate-morphology')) {
+    if ($mode -eq 'morphology-gate-screen') {
+        $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+        $dataRoot = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
+        $parent = Join-Path $dataRoot 'lab-geometry-comparisons\run-44668877700'
+        $source = Join-Path $parent 'candidate-morphology-v1'
+        $output = Join-Path $parent 'morphology-gates-v1'
+        if (-not (Test-Path (Join-Path $source 'summary.json') -PathType Leaf)) { throw 'Morphology summary missing' }
+        if (-not (Test-Path (Join-Path $source 'candidate_morphology_individual.csv') -PathType Leaf)) { throw 'Morphology individual file missing' }
+        & $python -B (Join-Path $cwd 'scripts\screen_morphology_rules.py') $source $output
+        $state.test_exit_code = $LASTEXITCODE
+        if ($LASTEXITCODE -ne 0) { throw "Morphology threshold screen failed ($LASTEXITCODE)" }
+        $state.status = 'passed'
+    }
+    elseif ($mode -in @('replay-missed-candidates','matcher-threshold-sensitivity','high-snr-stage-audit','candidate-width-nms-screen','candidate-morphology')) {
         $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
         $toolbox = Split-Path -Parent $env:BATLAB_REPO_PATH
         $dataRoot = Join-Path (Split-Path -Parent $toolbox) 'Python-data'
