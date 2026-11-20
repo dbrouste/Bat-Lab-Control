@@ -228,6 +228,22 @@ def codex(repo: Path, prompt: str, output: Path, sandbox: str, timeout: int) -> 
     return output.read_text(encoding="utf-8-sig").strip()
 
 
+def pytest_failure_diagnostic(output: str) -> str:
+    """Concise diagnostic for Codex retries, not the full potentially sensitive log."""
+    lines = output.splitlines()
+    relevant = [
+        line.strip() for line in lines
+        if re.match(r"^(?:FAILED |ERROR |E\\s+|=+ .* (?:FAILURES|ERRORS)|"
+                    r".* (?:AssertionError|AttributeError|TypeError|ValueError):)", line.strip())
+    ]
+    if not relevant:
+        relevant = [line.strip() for line in lines[-12:] if line.strip()]
+    # Never forward arbitrary full pytest logs or absolute Windows user paths.
+    excerpt = "\\n".join(relevant[-12:])[:1600]
+    excerpt = re.sub(r"(?i)[A-Z]:[\\\\/](?:[^\\s\\\"']+)", "<local-path>", excerpt)
+    return excerpt or "No diagnostic detail emitted by pytest"
+
+
 def pytest(repo: Path, python: str, output: Path) -> None:
     # Reuse existing .venv, no install / lock file changes / dataset path required.
     result = subprocess.run([python, "-B", "-m", "pytest", "-q", "tests"], cwd=repo,
@@ -235,7 +251,8 @@ def pytest(repo: Path, python: str, output: Path) -> None:
                 errors="replace", timeout=900, check=False)
     output.write_text(result.stdout[-40000:] + "\n" + result.stderr[-4000:], encoding="utf-8")
     if result.returncode:
-        raise RuntimeError(f"pytest failed ({result.returncode})")
+        diagnostic = pytest_failure_diagnostic(result.stdout + "\n" + result.stderr)
+        raise RuntimeError(f"pytest failed ({result.returncode}): {diagnostic}")
 
 
 def publish(repo: Path, token: str, branch: str, base_sha: str, goal: str,
@@ -391,14 +408,14 @@ specific explanation in reason.""", cycle_dir, record)
                         record["files"] = files
                         break
                     except Exception as error:
-                        record["last_error"] = str(error)[:800]
-                        print(f"AUTONOMY_ATTEMPT_{attempt}_ERROR: {record['last_error']}")
+                        record["last_error"] = str(error)[:1800]
+                        print(f"AUTONOMY_ATTEMPT_{attempt}_ERROR: {record['last_error']}", flush=True)
                         if attempt == retries or time.monotonic() > deadline - 900:
                             raise
                         # Only repair/retest with the same original task and
                         # unchanged hard safety gates; never override a rejection.
                         prompt = (base_prompt + "\nIndependent review or validation rejected "
-                                  "the previous patch: " + str(error)[:800]
+                                  "the previous patch: " + str(error)[:1800]
                                   + "\nCorrect the concrete problem, then rerun checks. "
                                   "Do not delete, weaken, or edit existing tests; do not "
                                   "change any file outside the original allowlist.")
