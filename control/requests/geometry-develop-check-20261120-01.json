@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "geometry-develop-check",
+  "note": "Validate combined geometry normalization and ordered matching in merged develop @7ec7403 with targeted geometry and entire pytest suite; no data modification."
+}
