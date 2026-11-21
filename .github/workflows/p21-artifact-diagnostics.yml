@@ -1,0 +1,91 @@
+name: Bat Lab - P2.1 targeted artifact diagnostics
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p21-diagnostic-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: Pair recovered chirps with tracked artifact proposals (calibration only)
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify frozen P1/P2 results and extract P2.1 discriminative features
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD -- 'control/p21-diagnostic-requests/')
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -notmatch '^control/p21-diagnostic-requests/[a-z0-9_-]+[.]json$') { throw 'Unexpected P2.1 run request' }
+          $request = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($request.schema_version -ne 1 -or $request.mode -ne 'p21-artifact-diagnostics' -or @($request.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -gt 0) { throw 'Invalid P2.1 request' }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Runner repository variable BATLAB_REPO_PATH missing' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Python venv missing' }
+          $data = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
+          $dataset = Join-Path $data 'dataset-v1'
+          $p1 = Join-Path $data 'lab-scientific-baselines\p1-44872475682\morphology_review_status.json'
+          $p2 = Join-Path $data 'lab-scientific-experiments\p2-44887277704'
+          $review = Join-Path $data 'lab-geometry-comparisons\run-44668877700\hybrid-review-native-v1'
+          $output = Join-Path $data "lab-scientific-experiments\p21-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $output) { throw 'Refusing P2.1 output overwrite' }
+          $labSha = '60421ab5aded31474b864aea88a0241be117d4e5'
+          $detectorSha = 'db919efb8db0bca3692385383762b50e9cd3ae16'
+          $work = Join-Path $env:RUNNER_TEMP "batlab-p21-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $work) { throw 'Refusing P2.1 checkout reuse' }
+          New-Item -Path $work -ItemType Directory | Out-Null
+          $lab = Join-Path $work 'lab'
+          $detector = Join-Path $work 'detector'
+          & git clone --quiet --no-tags --branch experiment/p2-1-artifact-gates-20261121 'https://github.com/dbrouste/Bat-Chirp-Laboratory.git' $lab
+          if ($LASTEXITCODE -ne 0) { throw 'Experimental code clone failed' }
+          & git -C $lab checkout --quiet --detach $labSha
+          if ($LASTEXITCODE -ne 0 -or (& git -C $lab rev-parse HEAD).Trim() -ne $labSha) { throw 'P2.1 experiment SHA mismatch' }
+          & git clone --quiet --no-tags 'https://github.com/dbrouste/bat_full_spectrum_processing.git' $detector
+          if ($LASTEXITCODE -ne 0) { throw 'Detector clone failed' }
+          & git -C $detector checkout --quiet --detach $detectorSha
+          if ($LASTEXITCODE -ne 0 -or (& git -C $detector rev-parse HEAD).Trim() -ne $detectorSha) { throw 'P0 detector SHA mismatch' }
+          $oldPythonPath = $env:PYTHONPATH
+          $oldNoUserSite = $env:PYTHONNOUSERSITE
+          try {
+            $env:PYTHONPATH = "$lab;$detector"
+            $env:PYTHONNOUSERSITE = '1'
+            Push-Location $lab
+            try {
+              & $python -B -m unittest discover -s tests -p test_p21_artifact_diagnostics.py -v
+              if ($LASTEXITCODE -ne 0) { throw 'P2.1 feature tests failed' }
+              & $python -B (Join-Path $lab 'experiments\p21_artifact_diagnostics.py') --dataset $dataset --review-project $review --p1 $p1 --p2 $p2 --processing $detector --output $output
+              if ($LASTEXITCODE -ne 0) { throw 'P2.1 science audit failed' }
+            }
+            finally { Pop-Location }
+          }
+          finally {
+            $env:PYTHONPATH = $oldPythonPath
+            $env:PYTHONNOUSERSITE = $oldNoUserSite
+          }
+          $result = Get-Content -Raw -LiteralPath (Join-Path $output 'report.json') | ConvertFrom-Json
+          if ($result.status -ne 'complete' -or $result.scientific_merge_authorized -ne $false -or $result.heldout_test_wav_json_opened -ne $false) {
+            throw 'P2.1 output fails science isolation guard'
+          }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P2.1 Artifact diagnostics (calibration only)' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Human-confirmed rescued chirps: $($result.rescued_chirps)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Reviewed artifact candidates tracked: $($result.artifact_candidates_tracked)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Artifact candidates not tracked: $($result.artifact_candidates_rejected_by_tracker)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Exploratory zero-loss gates: $(@($result.zero_loss_and_some_extra_artifacts_blocked_on_same_calibration) -join ', ')" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- These are calibration-only diagnostics, not independently validated production filters' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- Scientific merge: **NOT AUTHORIZED**' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
