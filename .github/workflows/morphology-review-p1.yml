@@ -1,0 +1,50 @@
+name: Bat Lab - P1 morphology review audit
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/morphology-review-requests/*.json'
+permissions:
+  contents: read
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+jobs:
+  audit:
+    name: Audit existing human morphology decisions without writes to review project
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Validate request and audit review
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD -- 'control/morphology-review-requests/')
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -notmatch '^control/morphology-review-requests/[a-z0-9_-]+[.]json$') { throw 'Invalid P1 request commit' }
+          $request = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($request.schema_version -ne 1 -or $request.mode -ne 'morphology-review-status' -or @($request.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -gt 0) { throw 'Invalid P1 request schema' }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Lab repository path missing' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Lab Python missing' }
+          & $python -B -m unittest discover -s tests -p test_p1_morphology_review.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P1 verifier self-tests failed' }
+          $data = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
+          $review = Join-Path $data 'lab-geometry-comparisons\run-44668877700\hybrid-review-native-v1'
+          $p0 = Join-Path $data 'lab-scientific-baselines\p0-44839503936\scientific_baseline.json'
+          $output = Join-Path $data "lab-scientific-baselines\p1-$env:GITHUB_RUN_ID\morphology_review_status.json"
+          & $python -B .\scripts\audit_morphology_review.py --project $review --dataset (Join-Path $data 'dataset-v1') --p0 $p0 --output $output
+          if ($LASTEXITCODE -ne 0) { throw 'P1 review audit failed; see P1_REVIEW_STATUS' }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            $status = Get-Content -Raw -LiteralPath $output | ConvertFrom-Json
+            '### P1 morphology review' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Reviewed: $($status.reviewed) / $($status.total)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Pending: $($status.pending)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- Audit only; no decisions changed, no test WAV/JSON opened' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- This audit is not a scientific promotion gate approval' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
