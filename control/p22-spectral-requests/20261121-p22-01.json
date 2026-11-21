@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p22-spectral-evidence",
+  "note": "One pinned read-only P2.2 spectral evidence analysis; 22 P1 confirmed real chirps vs 4 P1 reviewed artifact traces after sweep; calibration only; no scientific promotion."
+}
