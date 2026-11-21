@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p2-hybrid-trajectories",
+  "note": "One bounded paired P0/P2 calibration replay; full positive geometric tracking and 203 reviewed negatives. Test partition sealed. No scientific merge."
+}
