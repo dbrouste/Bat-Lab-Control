@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p21-artifact-diagnostics",
+  "note": "Repeat the same pinned 35-case read-only calibration P2.1 audit; publish aggregate gate counts and medians only; scientific merge remains forbidden."
+}
