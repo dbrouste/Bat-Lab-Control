@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p30-calibration-preflight",
+  "note": "One-shot read-only verification of existing P2.4/P2.5 calibration evidence; no held-out access."
+}
