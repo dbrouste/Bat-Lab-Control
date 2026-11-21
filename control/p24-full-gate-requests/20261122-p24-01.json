@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p24-full-calibration-gates",
+  "note": "One bounded pinned P2.4 replay of all 493 references and 203 reviewed no-chirp WAV cohort, additive rescue gate nonregression, calibration only, no scientific promotion."
+}
