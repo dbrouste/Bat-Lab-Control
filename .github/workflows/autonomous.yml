@@ -18,6 +18,10 @@ jobs:
     name: Bounded autonomous maintenance (develop only)
     runs-on: [self-hosted, windows, x64, batlab]
     timeout-minutes: 180
+    env:
+      # Windows defaults to legacy OEM/ANSI encodings; planner output may be UTF-8.
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: 'utf-8'
     steps:
       - name: Checkout trusted private controller
         uses: actions/checkout@v4
