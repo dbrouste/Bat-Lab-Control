@@ -7,26 +7,26 @@ It is a predeclared scientific plan, not an observed test result.
 ## Scientific implementations and fixed choices
 
 All three branches share a pinned V4 detector SHA:
-\`db919efb8db0bca3692385383762b50e9cd3ae16\`
-(from \`dbrouste/bat_full_spectrum_processing\`).
+`db919efb8db0bca3692385383762b50e9cd3ae16`
+(from `dbrouste/bat_full_spectrum_processing`).
 
 - V4 reference: existing original detector seeds, existing tracking and matching,
   no replacement or removal of V4 candidates.
 - **Primary experimental candidate**: hybrid seed union from P2 (commit
-  \`0f15f11973b5e9c17444a8805a37152a0cfce197\`), accept only *additional*
-  tracked seeds with full tracked frequency sweep \`>= 8.0 kHz\` **and**
-  median fixed-STFT perpendicular normal contrast \`+/- 8 kHz >= 6.0 dB\`.
-  Exact gate name \`sweep8_and_normal_contrast8_ge6\` in P2.4 implementation
-  \`b26236c0d431c7c287e689c09ce95b6b2df83999\`. Keep all V4 seeds.
+  `0f15f11973b5e9c17444a8805a37152a0cfce197`), accept only *additional*
+  tracked seeds with full tracked frequency sweep `>= 8.0 kHz` **and**
+  median fixed-STFT perpendicular normal contrast `+/- 8 kHz >= 6.0 dB`.
+  Exact gate name `sweep8_and_normal_contrast8_ge6` in P2.4 implementation
+  `b26236c0d431c7c287e689c09ce95b6b2df83999`. Keep all V4 seeds.
 - **Secondary diagnostic candidate**: same hybrid seeds with the *additional*
-  tracked sweep gate \`>= 8.0 kHz\`, without the contrast gate.
-  Exact name \`sweep_ge_8khz\` at the same P2.4 SHA.
+  tracked sweep gate `>= 8.0 kHz`, without the contrast gate.
+  Exact name `sweep_ge_8khz` at the same P2.4 SHA.
 - Grouped descriptive method: P2.5 SHA
-  \`73620647a45be031dc5e314f60ccbb0def3a68d4\`.
-  Calibration: \`manifest_session\`, 5 groups, deterministic seed 42,
+  `73620647a45be031dc5e314f60ccbb0def3a68d4`.
+  Calibration: `manifest_session`, 5 groups, deterministic seed 42,
   2,000 cluster-bootstrap resamples.
 - Frozen corpus manifest **raw-file SHA-256**:
-  \`de326bd6f9aeb25d7792968db6ad46b5f0a7eeb8c7ae4dbad87e046810a03e31\`.
+  `de326bd6f9aeb25d7792968db6ad46b5f0a7eeb8c7ae4dbad87e046810a03e31`.
   Do not parse/preview the independent test entries in this inventory.
 - Candidate code SHA is shared for both gates. A separate P3.1 evaluator
   SHA, exact matching thresholds and runtime package versions remain to be
@@ -35,7 +35,7 @@ All three branches share a pinned V4 detector SHA:
 ## Calibration evidence and limitations
 
 P2.4 reports 493 manually annotated references, 37 positive WAVs and 203
-explicitly reviewed \`no_chirp\` WAVs. The reference V4 baseline is 401
+explicitly reviewed `no_chirp` WAVs. The reference V4 baseline is 401
 matched references and **524 tracked proposals** on the reviewed negative WAVs.
 The primary gated hybrid gives 421 matches / 524 negative proposals;
 the secondary gives 423 / 528. These values are calibration-only; they do
@@ -59,7 +59,7 @@ before locking P3.1.
 
 **Predeclared negative constraint:** the primary candidate must not increase
 the count/rate of tracked proposals on WAVs explicitly labelled
-\`no_chirp\` compared with V4, evaluating exactly the same negative cohort.
+`no_chirp` compared with V4, evaluating exactly the same negative cohort.
 Normalize to observed recording hours. Never count unmatched proposals on
 partially annotated positive WAVs as negatives.
 
@@ -83,9 +83,9 @@ constraint. In either case, report the limitation and do not promote.
 
 ## Hard gate and remaining tasks
 
-\`scripts/p30_freeze_inventory.py\` is a calibration **inventory** tool:
+`scripts/p30_freeze_inventory.py` is a calibration **inventory** tool:
 it reads only pre-existing P2/P2.4/P2.5 calibration outputs, hashes
-\`dataset-v1/manifest.csv\` **as raw bytes**, and hashes its own code and
+`dataset-v1/manifest.csv` **as raw bytes**, and hashes its own code and
 protocol. It checks counts, fixed gate names, exact scores, session bootstrap
 parameters, reference/negative disjointness and no-test/no-merge flags.
 The only emitted identity information is input-file SHA-256.
