@@ -214,8 +214,15 @@ def main():
     args = parser.parse_args()
     output = args.output.resolve()
     data = args.data_root.resolve()
-    require(not output.exists() and not output.is_relative_to(data),
-            "output must be new and outside data root")
+    forbidden = (
+        data / "dataset-v1",
+        data / "lab-scientific-experiments" / "p2-44887277704",
+        data / "lab-scientific-experiments" / "p24-44945316237",
+        data / "lab-scientific-experiments" / "p25-44945648853",
+    )
+    require(not output.exists() and output != data and
+            all(not output.is_relative_to(path) for path in forbidden),
+            "output must be new and disjoint from scientific inputs")
     inventory = build_inventory(data, args.protocol)
     output.mkdir(parents=True, exist_ok=False)
     target = output / "inventory.json"
