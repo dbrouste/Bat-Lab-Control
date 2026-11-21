@@ -32,3 +32,23 @@ Before any test access: verify manifest complete, all hashes resolvable, no acti
 
 ## Outstanding scientific decisions
 The primary endpoint, acceptable false-proposal budget, matching tolerance and candidate SHA mapping must be explicitly finalized before this status can change to FROZEN. No held-out evaluation is permitted while status is DRAFT.
+
+## Calibration-only verification addendum (22 November 2026)
+Source: successful P2.4/P2.5 GitHub job logs, not held-out data. Both jobs completed with five unit tests passing. GitHub Actions published **no artifacts** for these runs; numerical summaries below are extracted from logs, while complete report.json files remain on the Windows runner.
+
+| Fixed candidate | Matched / 493 | Proposals on 203 no_chirp WAVs | Extra proposals vs V4 |
+|---|---:|---:|---:|
+| P2 hybrid all extras | 423 | 531 | +7 |
+| Sweep >= 8 kHz | 423 | 528 | +4 |
+| Sweep >= 8 kHz + normal contrast 8 kHz >= 6 dB | 421 | 524 | 0 |
+| V4 reference (derived from reported delta) | **not independently verified** | 524 | 0 |
+
+These are *proposals*, not a per-WAV false-positive rate. The negative-WAV cohort has a high background count (524 tracked proposals for V4), so the primary endpoint and acceptable false-proposal budget must be fixed carefully. Do not imply 0 false positives for the contrast gate: it only removes the four **additional** proposals compared with V4. P2.4 also reports 89 unscored candidates in incompletely annotated positive WAVs: do not count these as false positives.
+
+P2.5 groups by `manifest_session` (five groups), uses seed 42 and 2,000 cluster bootstrap replicates. For sweep >= 8 kHz, the calibration weighted score delta versus P0 is 0.035321; percentile 95% interval [0.017014, 0.107262]. This interval describes *reused calibration* and is not evidence of independent generalization. Extra negative proposals per hour versus V4: 15.866 (bootstrap interval [0, 67.422]).
+
+### Remaining blockers before FROZEN
+1. Read and hash complete P2.4/P2.5 runner reports, plus candidate implementation and dataset manifests, without touching the held-out partition.
+2. Resolve candidate SHA and exact parameter mappings, especially V4 baseline and matching tolerances.
+3. Specify primary endpoint and acceptable tradeoff (gain in recall versus proposals/hour) *before* held-out evaluation.
+4. Validate read-only runner script, unique request, deduplication and output immutability. The existing PR is documentation-only and does **not** enforce these guards at runtime.
