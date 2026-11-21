@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p25-grouped-robustness",
+  "note": "One read-only 493/203 calibration session robustness and deterministic bootstrap, no heldout test, no threshold promotion."
+}
