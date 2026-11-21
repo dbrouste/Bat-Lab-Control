@@ -1,0 +1,59 @@
+name: Bat Lab - P3.0b calibration provenance inventory (test locked)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p30-inventory-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  p30-inventory:
+    name: Calibration evidence fingerprints; no held-out test access
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Audit one-shot request and build calibration-only inventory
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -notmatch '^control/p30-inventory-requests/[a-z0-9_-]+[.]json$') { throw 'P3.0b requires exactly one newly added request and no other changed paths' }
+          $request = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($request.schema_version -ne 1 -or $request.mode -ne 'p30-calibration-inventory' -or @($request.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -gt 0) { throw 'Invalid P3.0b request schema' }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Runner BATLAB_REPO_PATH unavailable' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Runner pinned Python venv unavailable' }
+          $data = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
+          $output = Join-Path $data "lab-scientific-experiments\p30-inventory-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $output) { throw 'Duplicate P3.0b attempt; refusing to overwrite' }
+          $env:PYTHONNOUSERSITE = '1'
+          $env:PYTHONUTF8 = '1'
+          $env:PYTHONIOENCODING = 'utf-8'
+          & $python -B -m unittest discover -s tests -p test_p30_freeze_inventory.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P3.0b synthetic safety contracts failed' }
+          & $python -B scripts/p30_freeze_inventory.py --data-root $data --protocol docs/p3/calibration-inventory-v2.md --output $output
+          if ($LASTEXITCODE -ne 0) { throw 'P3.0b calibration inventory failed' }
+          $result = Get-Content -Raw -LiteralPath (Join-Path $output 'inventory.json') | ConvertFrom-Json
+          if ($result.status -ne 'calibration_inventory_verified_not_frozen' -or $result.p31_independent_test_authorized -ne $false -or $result.heldout_wav_json_opened -ne $false -or $result.scientific_merge_authorized -ne $false) {
+            throw 'Inventory safety flags invalid'
+          }
+          Write-Host "P30_INVENTORY_OUTPUT: $output"
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P3.0b — calibration evidence verified; independent test STILL LOCKED' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- P2/P2.4/P2.5 report hashes and source manifest digest saved to $output" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- 493 references / 203 reviewed no_chirp WAVs / five calibration groups, gate + SHA verified' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- No held-out WAV/JSON opened or enumerated; P3.1 not authorized; no scientific merge' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
