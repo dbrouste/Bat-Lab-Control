@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "morphology-review-status",
+  "note": "Read-only check of P0 provenance and native 35-case review. Do not edit human decisions or test partition."
+}
