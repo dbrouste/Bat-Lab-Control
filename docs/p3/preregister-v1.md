@@ -52,3 +52,10 @@ P2.5 groups by `manifest_session` (five groups), uses seed 42 and 2,000 cluster 
 2. Resolve candidate SHA and exact parameter mappings, especially V4 baseline and matching tolerances.
 3. Specify primary endpoint and acceptable tradeoff (gain in recall versus proposals/hour) *before* held-out evaluation.
 4. Validate read-only runner script, unique request, deduplication and output immutability. The existing PR is documentation-only and does **not** enforce these guards at runtime.
+
+## Proposed decision hierarchy (requires frozen implementation)
+Primary comparison is paired matched-reference recall versus V4, constrained by the number of tracked proposals per hour on explicitly reviewed no_chirp WAVs. A candidate cannot be promoted based on a score alone if its negative-WAV proposal burden is worse. Report absolute counts, differences and session-clustered intervals. When superiority or non-inferiority is uncertain, retain V4 and label result inconclusive rather than optimize on held-out data.
+
+Secondary: signed perpendicular trajectory error, SNR strata, session heterogeneity and weighted historical calibration score. No parameter selection on the held-out partition; no automatic promotion. The calibration-preferred conservative candidate is sweep >= 8 kHz plus normal contrast 8 kHz >= 6 dB (421 matched, 524 negative proposals), but this is a **candidate**, not a frozen decision or evidence of test performance.
+
+Human input is **not needed** for documentation and reproducibility preparation. It **is needed** for any scientific promotion decision. P3.1 remains blocked until a verified immutable manifest and executable guard exist.
