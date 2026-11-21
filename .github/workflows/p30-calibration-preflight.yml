@@ -42,3 +42,23 @@ jobs:
             manifest = (Join-Path $root 'dataset-v1\manifest.csv')
           }
 
+          $evidence = [ordered]@{ status = 'preflight_only'; heldout_test_opened = $false; scientific_merge_authorized = $false; files = [ordered]@{} }
+          foreach ($key in $paths.Keys) {
+            $path = $paths[$key]
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required calibration evidence missing: $key" }
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            $evidence.files[$key] = [ordered]@{ sha256 = $hash; bytes = (Get-Item -LiteralPath $path).Length }
+          }
+          $p24 = Get-Content -Raw -LiteralPath $paths.p24 | ConvertFrom-Json
+          $p25 = Get-Content -Raw -LiteralPath $paths.p25 | ConvertFrom-Json
+          if ($p24.status -ne 'complete' -or $p24.heldout_test_wav_json_opened -ne $false -or $p24.manual_references -ne 493 -or $p24.reviewed_negative_wavs -ne 203) { throw 'P2.4 calibration integrity failure' }
+          if ($p25.status -ne 'complete' -or $p25.heldout_test_wav_json_opened -ne $false -or $p25.manual_references -ne 493 -or $p25.reviewed_negative_wavs -ne 203 -or $p25.recording_group_count -ne 5) { throw 'P2.5 calibration integrity failure' }
+          $evidence.p24 = [ordered]@{ manual_references = 493; reviewed_negative_wavs = 203 }
+          $evidence.p25 = [ordered]@{ recording_groups = 5 }
+          $json = $evidence | ConvertTo-Json -Depth 8 -Compress
+          Write-Host "P30_CALIBRATION_PREFLIGHT: $json"
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P3.0 preflight — calibration evidence only' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            'Read only existing P2.4/P2.5 reports and dataset manifest. No held-out WAV/JSON opened. No P3.1 run authorized.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            ('Evidence SHA256: ' + ($evidence.files | ConvertTo-Json -Depth 5 -Compress)) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
