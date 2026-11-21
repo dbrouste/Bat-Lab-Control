@@ -80,6 +80,19 @@ jobs:
           if ($result.status -ne 'complete' -or $result.scientific_merge_authorized -ne $false -or $result.heldout_test_wav_json_opened -ne $false) {
             throw 'P2.1 output fails science isolation guard'
           }
+          # Print only aggregated science diagnostics, never individual WAV paths.
+          Write-Host ('P21_FIXED_GATE_RESULTS: ' + ($result.fixed_diagnostic_gates | ConvertTo-Json -Depth 8 -Compress))
+          $medians = [ordered]@{}
+          foreach ($group in @('rescued_positives','tracked_negatives')) {
+            $cohort = $result.by_cohort.$group
+            $medians[$group] = [ordered]@{
+              count = $cohort.count
+              duration_ms = $cohort.track_duration_ms.median
+              frequency_drop_khz = $cohort.track_frequency_drop_khz.median
+              candidate_span_khz = $cohort.candidate_blob_span_khz.median
+            }
+          }
+          Write-Host ('P21_FEATURE_MEDIANS: ' + ($medians | ConvertTo-Json -Depth 4 -Compress))
           if ($env:GITHUB_STEP_SUMMARY) {
             '### P2.1 Artifact diagnostics (calibration only)' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
             "- Human-confirmed rescued chirps: $($result.rescued_chirps)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
