@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p30-calibration-inventory",
+  "note": "Opt-in calibration-only provenance inventory for P3.0b; held-out test locked, no scientific merge."
+}
