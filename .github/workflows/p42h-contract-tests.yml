@@ -1,0 +1,34 @@
+name: Bat Lab - P4.2h native duration review synthetic tests
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/p42h_native_duration_review.py'
+      - 'tests/test_p42h_native_duration_review.py'
+      - '.github/workflows/p42h-contract-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-contracts:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate selected pinned case mapping and audio-free synthetic tests
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing lab Python venv for numpy synthetic tests' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Missing Python' }
+          & $python -B -m unittest discover -s tests -p test_p42h_native_duration_review.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4.2h native-review contract tests failed' }
