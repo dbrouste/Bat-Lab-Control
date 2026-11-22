@@ -7,7 +7,7 @@ from pathlib import Path
 
 from scripts.p30_freeze_inventory import MANIFEST_SHA, DETECTOR_SHA, P2_SHA
 from scripts.p42c_paired_features import (
-    validated_cohorts, classify_with_manual, summarize_feature_rows,    discover_calibration_annotations,
+    validated_cohorts, classify_with_manual, summarize_feature_rows, discover_calibration_annotations,
 )
 
 
