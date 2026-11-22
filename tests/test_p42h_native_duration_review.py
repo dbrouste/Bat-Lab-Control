@@ -97,7 +97,7 @@ class NativeDurationContracts(unittest.TestCase):
 
     def test_duration_rule_boundary_rejected_on_mismatch(self):
         rows, summary = fixture()
-        rows[0]["track_duration_ms"] = "1.0"
+        rows[0]["track_duration_ms"] = "1.01"
         with self.assertRaises(ValueError):
             validate_review_queue(rows, summary)
 
