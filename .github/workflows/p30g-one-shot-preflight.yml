@@ -1,0 +1,89 @@
+name: Bat Lab - P3.0g scientific one-shot preflight (test locked)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p30g-preflight-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Verify immutable evidence and one-shot guard; NO held-out access
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: P3.0g dry-run validates sources, evidence and one-shot protection
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -notmatch '^control/p30g-preflight-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Exactly one new P3.0g preflight request is required'
+          }
+          $request = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($request.schema_version -ne 1 -or $request.mode -ne 'p30g-one-shot-preflight-test-locked' -or
+              @($request.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'Unexpected preflight request'
+          }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing laboratory runner path' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Missing lab Python' }
+          $data = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
+          $work = Join-Path $env:RUNNER_TEMP "p30g-pinned-$env:GITHUB_RUN_ID"
+          $outputDir = Join-Path $data "lab-scientific-experiments\p30g-preflight-$env:GITHUB_RUN_ID"
+          if ((Test-Path -LiteralPath $work) -or (Test-Path -LiteralPath $outputDir)) {
+            throw 'Duplicate preflight checkout or output folder'
+          }
+          & $python -B -m unittest discover -s tests -p test_p31_freeze_guard.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'One-shot safety synthetic tests failed' }
+          & $python -B -m unittest discover -s tests -p test_p30f_freeze_readiness.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Readiness contracts failed' }
+          & git clone --quiet --no-tags --branch experiment/p3-independent-evaluator-20261122 'https://github.com/dbrouste/Bat-Chirp-Laboratory.git' $work
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot clone isolated science evaluator' }
+          $p3Sha = '6e2ad6126dfa3a27989ccf15b81732d0e018912f'
+          & git -C $work checkout --quiet --detach $p3Sha
+          if ($LASTEXITCODE -ne 0 -or (& git -C $work rev-parse HEAD).Trim() -ne $p3Sha) {
+            throw 'Evaluator SHA mismatch'
+          }
+          $source = Join-Path $work 'experiments\p31_independent_eval.py'
+          $manifest = Join-Path $data 'dataset-v1\manifest.csv'
+          $prior = Join-Path $data 'lab-scientific-experiments'
+          $p30b = Join-Path $prior 'p30-inventory-44964032037\inventory.json'
+          $p30c = Join-Path $prior 'p30-matching-44974751398\matching_report.json'
+          $p30d = Join-Path $prior 'p30-evaluator-44975031160\report.json'
+          $p30e = Join-Path $prior 'p30e-evaluator-44991743045\report.json'
+          $p30f = Join-Path $prior 'p30f-readiness-44997491689\readiness.json'
+          New-Item -Path $outputDir -ItemType Directory | Out-Null
+          $output = Join-Path $outputDir 'preflight.json'
+          & $python -B -m scripts.p31_freeze_guard --mode preflight --readiness $p30f --report $p30e --matching $p30c --previous $p30d --inventory $p30b --manifest $manifest --evaluator $source --protocol docs/p3/p30e-final-pre-freeze.md --output $output
+          if ($LASTEXITCODE -ne 0) { throw 'P3.0g immutable evidence preflight failed' }
+          $result = Get-Content -Raw -LiteralPath $output | ConvertFrom-Json
+          if ($result.status -ne 'one_shot_preflight_verified_test_still_locked' -or
+              $result.p31_test_execution_approved -ne $false -or
+              $result.heldout_test_wav_json_opened -ne $false -or
+              $result.scientific_auto_merge_authorized -ne $false) {
+            throw 'P3.0g test lock was weakened'
+          }
+          Write-Host "P30G_PREFLIGHT_OUTPUT: $output"
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P3.0g preflight OK — INDEPENDENT TEST STILL LOCKED' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Immutable P3.0f evidence and digest inventory: $output" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- One-shot durable ledger and freeze certificate are NOT consumed' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- No independent test recordings opened; no scientific auto-merge' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
