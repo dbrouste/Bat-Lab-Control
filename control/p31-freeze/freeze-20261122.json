@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "status": "FROZEN",
+  "p31_test_execution_approved": true,
+  "scientific_auto_merge_authorized": false,
+  "manifest_sha256": "de326bd6f9aeb25d7792968db6ad46b5f0a7eeb8c7ae4dbad87e046810a03e31",
+  "evaluator_sha": "6e2ad6126dfa3a27989ccf15b81732d0e018912f",
+  "evaluator_source_sha256": "02abfa792ebda03e31c0100e03ecbd0c246f1b59b5028a4db7197b66ffd7750f",
+  "detector_sha": "db919efb8db0bca3692385383762b50e9cd3ae16",
+  "p30c_report_sha256": "34ac3b730620fefb3e63231d2a56ce77c4401c7991bae3b62ab411e0c36b2aa8",
+  "p30e_report_sha256": "4ab559b5de688f328ecb15116cd45ff4b2bdfa455096d69df74d8d5af4f31ce9",
+  "p30f_readiness_sha256": "0f00dd11a3494665e201b20b8cebe84049d7e42807e7133b42209360e2a4dfd7",
+  "pre_freeze_protocol_sha256": "6cafdfa83c212346f248d6dfb55a6425313f172dbf701fea918fb9884b44f397",
+  "primary": "sweep8_and_normal_contrast8_ge6",
+  "secondary_descriptive_only": "sweep_ge_8khz",
+  "one_shot_request_nonce": "p31-frozen-once-20261122-01",
+  "one_shot_approved_by": "project_owner",
+  "approval_scope": "one independent test, no retuning, no automatic promotion",
+  "protocol_frozen_at_utc": "2026-11-22T07:38:00Z"
+}
