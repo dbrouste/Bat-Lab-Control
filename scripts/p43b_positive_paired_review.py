@@ -243,6 +243,9 @@ def make_paired_project(stage, source, dataset, queue_rows, positives, decisions
     write_csv(workspace/"manifest.csv", manifests,
               ("partition", "session", "dataset_wav", "dataset_json",
                "source_wav", "source_json", "wav_sha256", "json_sha256"))
+    # Immediately open the only contradictory control at the first row.
+    # The remaining 19 are historical controls, not a request to re-review all.
+    queue_out.sort(key=lambda r: (r["case_id"] != "p42g_056", r["case_id"]))
     write_csv(stage/(QUEUE+".analyser.csv"), queue_out,
               ("case_id", "wav", "annotation", "partition", "session",
                "chirp_id", "review_priority"))
