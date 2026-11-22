@@ -1,0 +1,102 @@
+name: Bat Lab - P4.2h native duration review project (calibration ONLY)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p42h-native-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  export:
+    name: P4.2h reproduce P4.2g selected V4 tracks and export native GUI review
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Build sealed calibration-only native scientific review workspace
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -notmatch '^control/p42h-native-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Exactly one P4.2h one-shot request required'
+          }
+          $request = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($request.schema_version -ne 1 -or $request.mode -ne 'p42h-pinned-calibration-native-review' -or
+              @($request.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'Invalid native-review request'
+          }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Runner lab path unavailable' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Pinned Python virtual environment absent' }
+          $data = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
+          $dataset = Join-Path $data 'dataset-v1'
+          $root = Join-Path $data 'lab-scientific-experiments'
+          $queue = Join-Path $root 'p42g-duration-review-45011063043\calibration_duration_review_queue.csv'
+          $output = Join-Path $root "p42h-duration-review-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $output) { throw 'Immutable review output already exists' }
+          $labSha = 'b26236c0d431c7c287e689c09ce95b6b2df83999'
+          $detectorSha = 'db919efb8db0bca3692385383762b50e9cd3ae16'
+          $work = Join-Path $env:RUNNER_TEMP "batlab-p42h-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $work) { throw 'Refusing overwrite of source checkout' }
+          New-Item -ItemType Directory -Path $work | Out-Null
+          $lab = Join-Path $work 'lab'
+          $detector = Join-Path $work 'detector'
+          & git clone --quiet --no-tags --branch experiment/p2-4-full-calibration-gate-20261122 'https://github.com/dbrouste/Bat-Chirp-Laboratory.git' $lab
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot clone frozen laboratory functions' }
+          & git -C $lab checkout --quiet --detach $labSha
+          if ($LASTEXITCODE -ne 0 -or (& git -C $lab rev-parse HEAD).Trim() -ne $labSha) { throw 'Pinned laboratory SHA differs' }
+          & git clone --quiet --no-tags 'https://github.com/dbrouste/bat_full_spectrum_processing.git' $detector
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot clone baseline V4 source' }
+          & git -C $detector checkout --quiet --detach $detectorSha
+          if ($LASTEXITCODE -ne 0 -or (& git -C $detector rev-parse HEAD).Trim() -ne $detectorSha) { throw 'Pinned V4 SHA differs' }
+          $oldPath = $env:PYTHONPATH
+          try {
+            $env:PYTHONPATH = "$env:GITHUB_WORKSPACE;$lab;$detector"
+            & $python -B -m unittest discover -s tests -p test_p42h_native_duration_review.py -v
+            if ($LASTEXITCODE -ne 0) { throw 'Native duration review contract tests failed' }
+            & $python -B -m scripts.p42h_native_duration_review --dataset $dataset --lab $lab --processing $detector --queue $queue --output $output
+            if ($LASTEXITCODE -ne 0) { throw 'P4.2h native scientific review project generation failed' }
+          } finally { $env:PYTHONPATH = $oldPath }
+          $index = Join-Path $output 'review_manifest.json'
+          $reviewCsv = Join-Path $output 'duration_p42g.analyser.csv'
+          $decisions = Join-Path $output 'human_decisions.csv'
+          if (-not (Test-Path -LiteralPath $index -PathType Leaf) -or
+              -not (Test-Path -LiteralPath $reviewCsv -PathType Leaf) -or
+              -not (Test-Path -LiteralPath $decisions -PathType Leaf)) {
+            throw 'Incomplete native review project'
+          }
+          $audit = Get-Content -Raw -LiteralPath $index | ConvertFrom-Json
+          $cases = @(Import-Csv -LiteralPath $reviewCsv)
+          $statuses = @(Import-Csv -LiteralPath $decisions)
+          if ($audit.schema -ne 'scientific_error_review_v1' -or
+              $audit.cohort -ne 'development' -or
+              $audit.scientific_calculations_executed -ne $false -or
+              $audit.cases -ne 94 -or $cases.Count -ne 94 -or
+              $statuses.Count -ne 94 -or
+              @($cases | Where-Object { $_.partition -ne 'calibration' }).Count -ne 0 -or
+              @($statuses | Where-Object { $_.signal_classification -or $_.reviewed_utc }).Count -ne 0) {
+            throw 'Native review safety or membership drift'
+          }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P4.2h — native P4.2g scientific review project' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- 94 calibration-only cases with reproduced pinned V4 trajectories." | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Open in Bat Acoustic Analyser after updating to the PR #17-supported main branch:" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- $reviewCsv" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- Working WAV/JSON copies only; decisions pending; no P3 test or original edits.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
