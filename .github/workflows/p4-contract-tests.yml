@@ -1,0 +1,29 @@
+name: Bat Lab - P4 synthetic contract tests
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/p4_readonly_audit.py'
+      - 'tests/test_p4_readonly_audit.py'
+      - '.github/workflows/p4-contract-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-contracts:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run P4 synthetic contracts without corpus access
+        shell: powershell
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python -B -m unittest discover -s tests -p test_p4_readonly_audit.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4 contracts failed' }
