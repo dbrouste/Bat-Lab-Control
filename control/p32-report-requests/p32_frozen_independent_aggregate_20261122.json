@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p32-aggregate-locked-p31-report-only",
+  "note": "Read existing P3.1 report and durable lock only. No new held-out test execution."
+}
