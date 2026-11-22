@@ -1,0 +1,106 @@
+name: Bat Lab - P4.3c structured V4 reviewer form checks
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p43c-review-form-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Pinned Analyser source tests and optional installed Qt GUI checks
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+          QT_QPA_PLATFORM: 'offscreen'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -notmatch '^control/p43c-review-form-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Exactly one P4.3c request required'
+          }
+          $req = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($req.schema_version -ne 1 -or $req.mode -ne 'p43c-structured-v4-scoring-source-contracts' -or
+              @($req.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'Invalid P4.3c source-check request'
+          }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing BATLAB_REPO_PATH' }
+          $labPython = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $labPython -PathType Leaf)) { throw 'Lab Python not found' }
+          $localAnalyser = Join-Path (Split-Path -Parent $env:BATLAB_REPO_PATH) 'Bat-Acoustic-Analyser'
+          if (-not (Test-Path -LiteralPath (Join-Path $localAnalyser '.git'))) { throw 'Local analyser Git metadata not found' }
+          $remote = (& git -C $localAnalyser remote get-url origin).Trim()
+          if ($LASTEXITCODE -ne 0 -or $remote -notmatch 'github[.]com[:/]dbrouste/Bat-Acoustic-Analyser([.]git)?$') {
+            throw 'Unexpected analyser Git origin'
+          }
+          $expected = '5db2f83efd2dd01b47697c7dd3a289694cef0f49'
+          $target = Join-Path $env:RUNNER_TEMP "p43c-analyser-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $target) { throw 'No scratch overwrites' }
+          & git clone --quiet --no-local --no-checkout $localAnalyser $target
+          if ($LASTEXITCODE -ne 0) { throw 'Scratch clone failed' }
+          & git -C $target fetch --quiet --no-tags $remote 'refs/heads/feature/p43c-structured-v4-tracking-review-20261123'
+          if ($LASTEXITCODE -ne 0 -or (& git -C $target rev-parse FETCH_HEAD).Trim() -ne $expected) {
+            throw 'Refusing unexpected review PR revision'
+          }
+          & git -C $target checkout --quiet --detach $expected
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot checkout pinned GUI source' }
+          Push-Location $target
+          try {
+            & $labPython -B -m py_compile bat_analyser/scientific_review.py bat_analyser/scientific_review_panel.py bat_analyser/review_guidance.py tests/test_v4_tracking_review.py tests/test_v4_tracking_panel.py
+            if ($LASTEXITCODE -ne 0) { throw 'Python source syntax failed' }
+            & $labPython -B -m pytest -q tests/test_v4_tracking_review.py
+            if ($LASTEXITCODE -ne 0) { throw 'Pure V4 structured review contracts failed' }
+            $systemPython = Get-Command python -ErrorAction SilentlyContinue
+            $candidates = @(
+              (Join-Path $localAnalyser '.venv\Scripts\python.exe'),
+              (Join-Path $env:USERPROFILE 'AppData\Local\Programs\Python\Python313\python.exe'),
+              (Join-Path $env:USERPROFILE 'AppData\Local\Programs\Python\Python312\python.exe'),
+              $systemPython.Source
+            )
+            $qtPython = $null
+            foreach ($candidate in $candidates) {
+              if (-not $candidate -or -not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+              $oldPreference = $ErrorActionPreference
+              try {
+                $ErrorActionPreference = 'Continue'
+                & $candidate -B -c "from PySide6.QtWidgets import QApplication" 2>$null
+                $probeExit = $LASTEXITCODE
+              } finally { $ErrorActionPreference = $oldPreference }
+              if ($probeExit -eq 0) { $qtPython = $candidate; break }
+            }
+            if ($qtPython) {
+              & $qtPython -B -m unittest discover -s tests -p test_v4_tracking_panel.py -v
+              if ($LASTEXITCODE -ne 0) { throw 'Qt reviewer UI tests failed' }
+              'P43C_QT_TESTS: SUCCESS on installed Windows PySide6' | Write-Output
+            } else {
+              'P43C_QT_TESTS: NOT_RUN (PySide6 not available in probed Python environments)' | Write-Output
+            }
+          } finally { Pop-Location }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P4.3c — structured V4 reviewer form contracts' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Exact Analyser PR commit: $expected" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- Pure CSV/revision/multi-label safety tests passed; no source annotations or P3 accessed.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            if ($qtPython) {
+              '- Qt-offscreen user-facing reviewer panel tests passed.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            } else {
+              '- Qt-offscreen reviewer panel tests not run; manual GUI smoke test is required.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            }
+          }
