@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p42b-calibration-negative-review-only",
+  "note": "One-shot calibration-only acoustic review shortlist after PR #38 synthetic success. No WAV/JSON replay, no held-out test, no scientific promotion."
+}
