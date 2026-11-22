@@ -123,6 +123,13 @@ def summarize_feature_rows(rows, expected_positive, expected_negatives):
     return summary
 
 
+def should_log_progress(completed: int, total: int) -> bool:
+    """Pure, bounded progress contract independent of unavailable manifest objects."""
+    require(type(completed) is int and type(total) is int
+            and 1 <= completed <= total, "invalid calibration progress index")
+    return completed % 40 == 0 or completed == total
+
+
 def discover_calibration_annotations(annotations_dir: Path, expected_names: set[str]):
     """Index only calibration annotation JSON, never enumerate test records.
 
@@ -281,8 +288,8 @@ def compute(args):
         if is_negative:
             require(negative_tracks == int(neg[name]["baseline_tracked_proposals"]),
                     "pinned V4 negative tracked proposal count drift")
-        if file_idx % 40 == 0 or file_idx == len(manifest):
-            print(f"P42C_PROGRESS: {file_idx}/240 calibration WAVs", flush=True)
+        if should_log_progress(file_idx, len(expected_names)):
+            print(f"P42C_PROGRESS: {file_idx}/{len(expected_names)} calibration WAVs", flush=True)
     summary = summarize_feature_rows(rows, expected_positive, 524)
     return {
         "schema_version": 1, "status": "p42c_calibration_features_descriptive_only",

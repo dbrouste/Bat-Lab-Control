@@ -8,6 +8,7 @@ from pathlib import Path
 from scripts.p30_freeze_inventory import MANIFEST_SHA, DETECTOR_SHA, P2_SHA
 from scripts.p42c_paired_features import (
     validated_cohorts, classify_with_manual, summarize_feature_rows, discover_calibration_annotations,
+    should_log_progress,
 )
 
 
@@ -100,6 +101,16 @@ class Contracts(unittest.TestCase):
                 discover_calibration_annotations(
                     root, {"calibration/wav/A/recording.wav",
                            "calibration/wav/B/recording.wav"})
+
+    def test_progress_logger_does_not_depend_on_manifest(self):
+        self.assertFalse(should_log_progress(1, 240))
+        self.assertTrue(should_log_progress(40, 240))
+        self.assertFalse(should_log_progress(41, 240))
+        self.assertTrue(should_log_progress(238, 238))
+        with self.assertRaises(ValueError):
+            should_log_progress(241, 240)
+        with self.assertRaises(ValueError):
+            should_log_progress(0, 240)
 
     def test_valid_frozen_calibration_only(self):
         by_wav, neg, tracked = validated_cohorts(*fixture())
