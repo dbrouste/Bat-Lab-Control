@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p42e-historical-fixed-calibration-rule-screen",
+  "note": "One-shot read-only exploratory P2.1/P2.3 historical fixed-rule screen on P4.2c calibration features and original P2 reference SNR; no threshold tuning, candidate selection, P3 test reuse or scientific merge."
+}
