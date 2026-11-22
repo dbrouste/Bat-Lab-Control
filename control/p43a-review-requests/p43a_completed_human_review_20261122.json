@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p43a-calibration-human-review-summary",
+  "note": "Read only P4.2h human decision revisions and sealed case indexes; do not access P3, modify V4 or revise manual annotations."
+}
