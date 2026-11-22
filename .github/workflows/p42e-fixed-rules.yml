@@ -1,0 +1,78 @@
+name: Bat Lab - P4.2e historical fixed post-track rule screen (calibration only)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p42e-rules-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  p42e:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Describe historically fixed rules on existing calibration V4 features
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -notmatch '^control/p42e-rules-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Exactly one new P4.2e request required'
+          }
+          $request = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($request.schema_version -ne 1 -or $request.mode -ne 'p42e-historical-fixed-calibration-rule-screen' -or
+              @($request.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'Invalid P4.2e request'
+          }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing runner laboratory Python' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Missing Python venv' }
+          $data = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
+          $root = Join-Path $data 'lab-scientific-experiments'
+          $source = Join-Path $root 'p42c-features-45005233703'
+          $p2 = Join-Path $root 'p2-44887277704'
+          $output = Join-Path $root "p42e-fixed-screen-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $output) { throw 'Refusing P4.2e output overwrite' }
+          & $python -B -m unittest discover -s tests -p test_p42e_fixed_hypotheses.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4.2e fixed rules contract tests failed' }
+          & $python -B -m scripts.p42e_fixed_hypotheses --source $source --p2 $p2 --output $output
+          if ($LASTEXITCODE -ne 0) { throw 'P4.2e calibration rule screen failed' }
+          $report = Get-Content -Raw -LiteralPath (Join-Path $output 'screen.json') | ConvertFrom-Json
+          if ($report.status -ne 'p42e_fixed_hypotheses_calibration_screen_only' -or
+              $report.baseline_v4_tracked_manual_chirps -ne 401 -or
+              $report.baseline_v4_negative_tracked_proposals -ne 524 -or
+              $report.candidate_selected -ne $false -or
+              $report.threshold_optimized -ne $false -or
+              $report.classifier_trained -ne $false -or
+              $report.p3_test_reopened -ne $false -or
+              $report.scientific_merge_authorized -ne $false) {
+            throw 'P4.2e scientific gate violated'
+          }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P4.2e — historical fixed rule screen, CALIBRATION ONLY' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- 401 matched/tracked annotated V4 chirps, 524 tracked proposals on reviewed negatives' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '| Prespecified historical rule | Manual tracks lost | High-SNR tracks lost | Negative proposals suppressed (descriptive) |' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '|---|---:|---:|---:|' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            foreach ($entry in $report.historical_fixed_rules.PSObject.Properties) {
+              $v = $entry.Value
+              "| $($entry.Name) | $($v.matched_v4_positive_tracks_lost) | $($v.snr_strata.high_ge35.lost) | $($v.negative_v4_proposals_suppressed_descriptive) |" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            }
+            "- Immutable report: $output\screen.md" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- No selected threshold, no promoted detector, no P3 test replay or audio read.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
