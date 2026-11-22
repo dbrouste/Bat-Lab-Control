@@ -1,0 +1,67 @@
+name: Bat Lab - P4.2 baseline negative risk (calibration ONLY)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p42-risk-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  p42:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Inspect existing calibration negative baseline only
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -notmatch '^control/p42-risk-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Exactly one new P4.2 one-shot request required'
+          }
+          $request = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($request.schema_version -ne 1 -or $request.mode -ne 'p42-calibration-negative-risk-only' -or
+              @($request.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'Invalid P4.2 request'
+          }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing runner lab path' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Missing Python environment' }
+          $data = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
+          $output = Join-Path $data "lab-scientific-experiments\p42-negative-risk-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $output) { throw 'Output already exists' }
+          & $python -B -m unittest discover -s tests -p test_p42_negative_risk.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4.2 synthetic contracts failed' }
+          & $python -B -m scripts.p42_negative_risk --data-root $data --output $output
+          if ($LASTEXITCODE -ne 0) { throw 'P4.2 baseline risk audit failed' }
+          $report = Get-Content -Raw -LiteralPath (Join-Path $output 'risk.json') | ConvertFrom-Json
+          if ($report.status -ne 'p42_calibration_negative_descriptive_only' -or
+              $report.independent_test_reused -ne $false -or
+              $report.scientific_merger_authorized -ne $false -or
+              $report.negative_risk.v4_tracked_proposals -ne 524) {
+            throw 'P4.2 safety and reproducibility guard failed'
+          }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P4.2 — calibration-only negative baseline risk' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Reviewed negatives: $($report.negative_risk.explicit_reviewed_negative_wavs)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Baseline tracked proposals: $($report.negative_risk.v4_tracked_proposals)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Proposals/hour: $($report.negative_risk.v4_proposals_per_hour)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Top 10 concentration: $($report.negative_risk.top_10_share_of_proposals)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- No detector modification, no held-out replay, no scientific promotion.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
