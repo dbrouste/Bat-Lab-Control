@@ -1,0 +1,76 @@
+name: Bat Lab - P3.2 independent aggregate report (NO test replay)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p32-report-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  p32-report:
+    name: Read P3.1 report JSON ONLY; no WAV, annotations or manifest access
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Produce P3.2 immutable aggregate-only report and interpretation
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -notmatch '^control/p32-report-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Exactly one new P3.2 aggregate-report request required'
+          }
+          $request = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($request.schema_version -ne 1 -or $request.mode -ne 'p32-aggregate-locked-p31-report-only' -or
+              @($request.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'Invalid P3.2 request'
+          }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing lab runner Python path' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Missing lab Python' }
+          $data = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
+          $root = Join-Path $data 'lab-scientific-experiments'
+          $report = Join-Path $root 'p31-independent-44999371210\report.json'
+          $lock = Join-Path $root 'p31-independent-test-one-shot-20261122.lock'
+          $output = Join-Path $root "p32-analysis-$env:GITHUB_RUN_ID"
+          if (-not (Test-Path -LiteralPath $report -PathType Leaf) -or
+              -not (Test-Path -LiteralPath $lock -PathType Leaf) -or
+              (Test-Path -LiteralPath $output)) {
+            throw 'Missing immutable P3.1 report/lock, or duplicate analysis output'
+          }
+          & $python -B -m unittest discover -s tests -p test_p32_independent_report.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P3.2 aggregate scientific interpretation tests failed' }
+          & $python -B -m scripts.p32_independent_report --report $report --lock $lock --output $output
+          if ($LASTEXITCODE -ne 0) { throw 'P3.2 aggregate-only scientific report generation failed' }
+          $summary = Get-Content -Raw -LiteralPath (Join-Path $output 'summary.json') | ConvertFrom-Json
+          if ($summary.status -ne 'independent_report_read_only' -or
+              $summary.scientific_auto_merge_authorized -ne $false -or
+              $summary.no_holdout_reexecution -ne $true) {
+            throw 'P3.2 reporting violated the one-shot scientific lock'
+          }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P3.2 — independent results, READ-ONLY analysis' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Manual chirps: $($summary.manual_references)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- V4: $($summary.v4_tracked_manual_references); primary: $($summary.primary_tracked_manual_references); secondary diagnostic: $($summary.secondary_tracked_manual_references_descriptive)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Delta manual chirps: $($summary.primary_additional_matched_manual_references); 95% CI: $($summary.primary_recall_cluster_ci95)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Sessions: $($summary.recording_groups); reviewed no_chirp WAVs: $($summary.reviewed_negative_wavs)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Superiority supported: $($summary.scientific_superiority_supported)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Local report: $output" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- No test WAV/JSON replay, no threshold tuning, no automatic scientific merge.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
