@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p42c-pinned-calibration-v4-features",
+  "note": "New P4.2c calibration-only run after PR #42 exact nested P2 WAV path mapping and synthetic success; no held-out replay."
+}
