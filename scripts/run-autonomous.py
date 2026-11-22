@@ -344,13 +344,13 @@ def reject_brittle_generated_test_metadata(repo: Path, new_tests: list[str]) -> 
             if isinstance(node, ast.Attribute) and node.attr in (
                 "st_atime", "st_atime_ns",
             ):
-                raise ValueError(
+                raise CandidateTestsFailed(
                     "Generated regression tests cannot inspect filesystem access "
                     "times; compare file bytes or SHA-256 instead: " + relative
                 )
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 if node.func.attr == "stat" and not node.args and not node.keywords:
-                    raise ValueError(
+                    raise CandidateTestsFailed(
                         "Generated regression tests cannot compare full Path.stat() "
                         "metadata (Windows access times are unstable); use "
                         "read_bytes()/SHA-256 instead: " + relative
@@ -358,7 +358,7 @@ def reject_brittle_generated_test_metadata(repo: Path, new_tests: list[str]) -> 
                 if (node.func.attr in ("stat", "fstat") and
                         isinstance(node.func.value, ast.Name) and
                         node.func.value.id == "os"):
-                    raise ValueError(
+                    raise CandidateTestsFailed(
                         "Generated regression tests cannot compare os.stat metadata; "
                         "use byte fingerprints instead: " + relative
                     )
