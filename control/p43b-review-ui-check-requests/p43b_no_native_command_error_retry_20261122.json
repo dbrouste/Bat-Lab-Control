@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p43b-isolated-analyser-review-ui-tests",
+  "note": "Verify pinned analyser review instructions PR #18 in scratch Windows Qt after tolerating module probes."
+}
