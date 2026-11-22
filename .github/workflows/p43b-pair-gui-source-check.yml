@@ -1,0 +1,77 @@
+name: Bat Lab - P4.3b independent paired GUI source contract check
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p43b-pair-gui-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Static syntax and pure paired-review validation in isolated Analyser checkout
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -notmatch '^control/p43b-pair-gui-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Exactly one P4.3b GUI check request required'
+          }
+          $request = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($request.schema_version -ne 1 -or $request.mode -ne 'p43b-paired-gui-source-and-pure-contracts' -or
+              @($request.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'Unexpected P4.3b GUI request'
+          }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing lab Python path' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Missing lab Python' }
+          $localAnalyser = Join-Path (Split-Path -Parent $env:BATLAB_REPO_PATH) 'Bat-Acoustic-Analyser'
+          if (-not (Test-Path -LiteralPath (Join-Path $localAnalyser '.git'))) { throw 'Analyser checkout missing' }
+          $remote = (& git -C $localAnalyser remote get-url origin).Trim()
+          if ($LASTEXITCODE -ne 0 -or $remote -notmatch 'github[.]com[:/]dbrouste/Bat-Acoustic-Analyser([.]git)?$') {
+            throw 'Source analyser remote identity mismatch'
+          }
+          $headSha = '1401cb109aaff01f0c3c8453d00c169c3043277d'
+          $target = Join-Path $env:RUNNER_TEMP "p43b-gui-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $target) { throw 'Scratch directory already exists' }
+          & git clone --quiet --no-local --no-checkout $localAnalyser $target
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot clone scratch source' }
+          & git -C $target fetch --quiet --no-tags $remote 'refs/heads/feature/p43b-selected-pair-visualization-20261123'
+          if ($LASTEXITCODE -ne 0 -or (& git -C $target rev-parse FETCH_HEAD).Trim() -ne $headSha) {
+            throw 'Changed or invalid exact GUI PR source'
+          }
+          & git -C $target checkout --quiet --detach $headSha
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot pin exact source tree' }
+          Push-Location $target
+          try {
+            & $python -B -m py_compile bat_analyser/review_pair.py bat_analyser/review_guidance.py bat_analyser/window.py bat_analyser/scientific_review_panel.py tests/test_review_pair.py
+            if ($LASTEXITCODE -ne 0) { throw 'GUI source syntax invalid' }
+            & $python -B -m pytest -q tests/test_review_pair.py
+            if ($LASTEXITCODE -ne 0) { throw 'Verified pair semantics or guidance failed' }
+          } finally { Pop-Location }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P4.3b — independent GUI source check' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Exact Analyser PR SHA: $headSha" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- Python syntax of edited GUI modules and pure pair/guidance tests checked.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- Qt graphical end-to-end tests NOT run: runner lab Python lacks PySide6.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- Scratch checkout only; original Analyser and P3 unchanged.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
