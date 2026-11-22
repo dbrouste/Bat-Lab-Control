@@ -152,7 +152,7 @@ def discover_calibration_annotations(annotations_dir: Path, expected_names: set[
         for wav_name, record in doc["files"].items():
             require(isinstance(wav_name, str), "invalid annotation WAV key")
             inspected_keys += 1
-            normalized = wav_name.replace("\\\\", "/")
+            normalized = wav_name.replace(chr(92), "/")
             basename = Path(normalized).name
             require(basename not in ("", ".", ".."), "invalid calibration JSON WAV key")
             name = "calibration/wav/" + basename
