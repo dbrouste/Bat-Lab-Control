@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p4-readonly-p32-and-calibration-audit",
+  "note": "One-shot read-only calibration/P3.2 aggregation after validated PR #36. No held-out replay."
+}
