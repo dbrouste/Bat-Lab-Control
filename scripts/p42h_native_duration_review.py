@@ -96,11 +96,16 @@ def validate_review_queue(rows, summary):
         require(r.get("review_decision") == "pending" and not r.get("review_note"),
                 "human decisions cannot be preset")
         positive = name == "positive_preserved_near_boundary"
+        expected_keep = name != "negative_suppressed_unadjudicated"
         require(bool(r.get("manual_chirp_id")) == positive
-                and r.get("filter_keeps") == ("True" if name !=
-                    "negative_suppressed_unadjudicated" else "False")
-                and (duration >= 1.0) == (name != "negative_suppressed_unadjudicated"),
+                and r.get("filter_keeps") == str(expected_keep)
+                and ((duration >= 1.0) == expected_keep or
+                     abs(duration - 1.0) <= 1e-6),
                 "review case label/duration mismatch")
+        # P4.2g stores durations to 9 significant digits. A V4 duration
+        # just below 1 ms can round up to precisely 1.0 in CSV. This narrow
+        # ambiguity is accepted here ONLY if the original binary decision
+        # is preserved, and will be checked again after exact V4 replay.
     require(dict(cohorts) == REVIEW_TYPES, "review cohort allocation drift")
     return sorted({r["calibration_wav"] for r in rows})
 
@@ -190,6 +195,10 @@ def assemble_stage(stage, dataset, queue, annotation_sources,
             require(curve is not None, "previously tracked V4 candidate lost")
             t_ms, f_khz, points = candidate_time_frequency(
                 candidate, curve, float(entry["track_duration_ms"]))
+            exact_duration_ms = (float(curve[-1][0]) - float(curve[0][0])) * 1000.0
+            require((exact_duration_ms >= 1.0) ==
+                    (entry["filter_keeps"] == "True"),
+                    "pinned V4 exact threshold decision drift after replay")
             if pos:
                 chirp_id = str(entry["manual_chirp_id"])
                 require(chirp_id in manual_ids
