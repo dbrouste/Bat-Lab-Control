@@ -329,6 +329,41 @@ def codex(repo: Path, prompt: str, output: Path, sandbox: str, timeout: int) -> 
     return output.read_text(encoding="utf-8-sig").strip()
 
 
+def reject_brittle_generated_test_metadata(repo: Path, new_tests: list[str]) -> None:
+    """Prevent generated tests from asserting unstable filesystem access times.
+
+    A source-only Windows regression fixture may read a file between snapshots;
+    the access itself may change st_atime even though contents are untouched.
+    Comparisons of full os.stat_result are thus not valid preservation checks.
+    Use read_bytes()/hashlib instead. This applies to NEW generated tests only.
+    """
+    for relative in new_tests:
+        target = repo / relative
+        tree = ast.parse(target.read_text(encoding="utf-8"), filename=relative)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr in (
+                "st_atime", "st_atime_ns",
+            ):
+                raise CandidateTestsFailed(
+                    "Generated regression tests cannot inspect filesystem access "
+                    "times; compare file bytes or SHA-256 instead: " + relative
+                )
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if node.func.attr == "stat" and not node.args and not node.keywords:
+                    raise CandidateTestsFailed(
+                        "Generated regression tests cannot compare full Path.stat() "
+                        "metadata (Windows access times are unstable); use "
+                        "read_bytes()/SHA-256 instead: " + relative
+                    )
+                if (node.func.attr in ("stat", "fstat") and
+                        isinstance(node.func.value, ast.Name) and
+                        node.func.value.id == "os"):
+                    raise CandidateTestsFailed(
+                        "Generated regression tests cannot compare os.stat metadata; "
+                        "use byte fingerprints instead: " + relative
+                    )
+
+
 def pytest_failure_diagnostic(output: str) -> str:
     """Concise diagnostic for Codex retries, not the full potentially sensitive log."""
     lines = output.splitlines()
@@ -490,7 +525,10 @@ alternative task or report no safe work.""", cycle_dir, record, rejected_goals)
                           "No edits to evaluation metrics, scoring, dataset, manifest, labels, thresholds, "
                           "calibration/test split, Git metadata, dependency files or CI. "
                           "No network calls, package installs, git operations, or reading WAV/JSON. "
-                          "Do not change code solely to make tests pass. Keep patch tiny and precise.")
+                          "Do not change code solely to make tests pass. Keep patch tiny and precise. "
+                          "For byte preservation tests, hash/read file bytes. NEVER compare "
+                          "Path.stat() or os.stat() snapshots, st_atime or st_atime_ns: "
+                          "Windows access timestamps can change when files are read.")
                 base_prompt = prompt
                 for attempt in range(retries + 1):
                     try:
@@ -498,6 +536,7 @@ alternative task or report no safe work.""", cycle_dir, record, rejected_goals)
                         if git(repo, "rev-parse", "HEAD") != base_sha:
                             raise ValueError("Codex moved Git HEAD")
                         files, new_tests = changed_files(repo)
+                        reject_brittle_generated_test_metadata(repo, new_tests)
                         protect_scientific_code(repo, base_sha)
                         before_tests = file_fingerprints(repo, files)
                         pytest(repo, str(py), cycle_dir / f"candidate-tests-{attempt}.log",
