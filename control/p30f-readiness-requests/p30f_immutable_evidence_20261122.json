@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p30f-freeze-readiness",
+  "note": "Check immutable P3 calibration sources and reports; no held-out, no FROZEN certificate, no scientific merge."
+}
