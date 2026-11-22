@@ -1,0 +1,140 @@
+name: Bat Lab - P3.0e final evaluator calibration-only replay (test locked)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p30e-replay-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  p30e-evaluator:
+    name: Final diagnostic evaluator, calibration-only replay
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Replay final SHA of P3 evaluator on verified calibration only
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -notmatch '^control/p30e-replay-requests/[a-z0-9_-]+[.]json$') { throw 'Exactly one newly added P3.0e request required' }
+          $request = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($request.schema_version -ne 1 -or $request.mode -ne 'p30e-final-evaluator-calibration-replay' -or @($request.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -gt 0) { throw 'Invalid evaluator replay request' }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing runner lab path' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Missing pinned lab Python environment' }
+          $data = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
+          $dataset = Join-Path $data 'dataset-v1'
+          $output = Join-Path $data "lab-scientific-experiments\p30e-evaluator-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $output) { throw 'Output already exists, refusing duplicate replay' }
+          $work = Join-Path $env:RUNNER_TEMP "p30-evaluator-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $work) { throw 'Duplicate evaluator checkout' }
+          New-Item -Path $work -ItemType Directory | Out-Null
+          $lab = Join-Path $work 'lab'
+          $detector = Join-Path $work 'detector'
+          $labSha = '6e2ad6126dfa3a27989ccf15b81732d0e018912f'
+          $detectorSha = 'db919efb8db0bca3692385383762b50e9cd3ae16'
+          & git clone --quiet --no-tags --branch experiment/p3-independent-evaluator-20261122 'https://github.com/dbrouste/Bat-Chirp-Laboratory.git' $lab
+          if ($LASTEXITCODE -ne 0) { throw 'Could not clone isolated P3 evaluator' }
+          & git -C $lab checkout --quiet --detach $labSha
+          if ($LASTEXITCODE -ne 0 -or (& git -C $lab rev-parse HEAD).Trim() -ne $labSha) { throw 'Evaluator source SHA drift' }
+          & git clone --quiet --no-tags 'https://github.com/dbrouste/bat_full_spectrum_processing.git' $detector
+          if ($LASTEXITCODE -ne 0) { throw 'Could not clone V4 detector' }
+          & git -C $detector checkout --quiet --detach $detectorSha
+          if ($LASTEXITCODE -ne 0 -or (& git -C $detector rev-parse HEAD).Trim() -ne $detectorSha) { throw 'Detector source SHA drift' }
+          $env:PYTHONUTF8 = '1'
+          $env:PYTHONIOENCODING = 'utf-8'
+          $env:PYTHONNOUSERSITE = '1'
+          $env:PYTHONPATH = "$lab;$detector"
+          Push-Location $lab
+          try {
+            & $python -B -m unittest discover -s tests -p test_p31_independent_eval.py -v
+            if ($LASTEXITCODE -ne 0) { throw 'P3.1 synthetic safety tests failed' }
+            & $python -B -m unittest discover -s tests -p test_p24_full_calibration_gates.py -v
+            if ($LASTEXITCODE -ne 0) { throw 'P2.4 inherited scientific contracts failed' }
+            & $python -B -m experiments.p31_independent_eval --dataset $dataset --processing $detector --output $output --partition calibration --expected-evaluator-sha $labSha
+            if ($LASTEXITCODE -ne 0) { throw 'P3.1 evaluator cannot reproduce frozen calibration' }
+          }
+          finally { Pop-Location }
+          $report = Get-Content -Raw -LiteralPath (Join-Path $output 'report.json') | ConvertFrom-Json
+          $stats = $report.statistics
+          if ($report.status -ne 'complete' -or $report.partition -ne 'calibration' -or $report.heldout_test_wav_json_opened -ne $false -or $report.scientific_merge_authorized -ne $false -or $stats.manual_references -ne 493 -or $stats.reviewed_negative_wavs -ne 203 -or $stats.v4_tracked_manual_references -ne 401 -or $stats.primary_tracked_manual_references -ne 421 -or $stats.primary_negative_tracked_proposals -ne 524) {
+            throw 'P3 evaluator calibration/gate integrity failure'
+          }
+          # Exact fixed comparison. These values are calibration ONLY, never independent validation.
+          if ($stats.secondary_tracked_manual_references -ne 423 -or
+              $stats.v4_negative_tracked_proposals -ne 524 -or
+              $stats.secondary_negative_tracked_proposals -ne 528 -or
+              $stats.recording_groups -ne 5 -or
+              $stats.primary_recall_cluster_ci95.seed -ne 42 -or
+              $stats.primary_recall_cluster_ci95.replicates -ne 2000 -or
+              $stats.primary_recall_cluster_ci95.unit -ne 'recording_session' -or
+              [math]::Abs([double]$stats.primary_paired_recall_delta - (20.0 / 493.0)) -gt 1e-12 -or
+              $report.independent_validation -ne $false -or
+              $report.no_parameter_tuning -ne $true) {
+            throw 'Final evaluator science outcome differs from preregistered calibration'
+          }
+          if ($stats.snr_strata.PSObject.Properties.Count -ne 3 -or
+              $stats.snr_strata.low_le15 -eq $null -or
+              $stats.snr_strata.medium_15_35 -eq $null -or
+              $stats.snr_strata.high_ge35 -eq $null -or
+              ($stats.snr_strata.low_le15.manual_refs +
+               $stats.snr_strata.medium_15_35.manual_refs +
+               $stats.snr_strata.high_ge35.manual_refs) -ne 493) {
+            throw 'SNR diagnostic partitions do not cover all manual references'
+          }
+          if ($stats.per_session.PSObject.Properties.Count -ne 5 -or
+              ($stats.per_session.PSObject.Properties.Value | Measure-Object -Property manual_refs -Sum).Sum -ne 493 -or
+              ($stats.per_session.PSObject.Properties.Value | Measure-Object -Property reviewed_negative_wavs -Sum).Sum -ne 203) {
+            throw 'Per-session cohort counts inconsistent with calibration'
+          }
+          if ($stats.paired_geometric_diagnostics.unit -ne 'kHz_eq' -or
+              $stats.paired_geometric_diagnostics.signed_perpendicular_error_available -ne $false -or
+              $stats.paired_geometric_diagnostics.pair_count -le 0) {
+            throw 'Geometry diagnostic must use absolute perpendicular units, not vertical or signed'
+          }
+          $p30c = Join-Path $data 'lab-scientific-experiments\p30-matching-44974751398\matching_report.json'
+          if (-not (Test-Path -LiteralPath $p30c)) { throw 'Missing immutable P3.0c evidence' }
+          $matching = Get-Content -Raw -LiteralPath $p30c | ConvertFrom-Json
+          if ($matching.status -ne 'matching_replay_verified_not_frozen' -or
+              $matching.p31_independent_test_authorized -ne $false -or
+              $matching.heldout_wav_json_opened -ne $false -or
+              $matching.dataset_manifest_sha256 -ne $report.dataset_manifest_sha256) {
+            throw 'P3.0c matching evidence drifted or did not preserve test lock'
+          }
+          $p30d = Join-Path $data 'lab-scientific-experiments\p30-evaluator-44975031160\report.json'
+          if (-not (Test-Path -LiteralPath $p30d)) { throw 'Missing P3.0d reference calibration report' }
+          $old = Get-Content -Raw -LiteralPath $p30d | ConvertFrom-Json
+          if ($old.partition -ne 'calibration' -or $old.status -ne 'complete' -or
+              $old.heldout_test_wav_json_opened -ne $false -or
+              $old.statistics.manual_references -ne $stats.manual_references -or
+              $old.statistics.primary_tracked_manual_references -ne $stats.primary_tracked_manual_references -or
+              $old.statistics.v4_negative_tracked_proposals -ne $stats.v4_negative_tracked_proposals -or
+              $old.statistics.primary_negative_tracked_proposals -ne $stats.primary_negative_tracked_proposals) {
+            throw 'P3.0d to P3.0e baseline drift'
+          }
+          $scriptHash = (Get-FileHash -LiteralPath (Join-Path $lab 'experiments\p31_independent_eval.py') -Algorithm SHA256).Hash.ToLowerInvariant()
+          $reportHash = (Get-FileHash -LiteralPath (Join-Path $output 'report.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "P30E_FINAL_REPLAY: evaluator_sha=$labSha evaluator_py_sha256=$scriptHash report_sha256=$reportHash"
+          Write-Host "P30E_FINAL_REPLAY: calibration_only=true test_wav_json_opened=false p31_authorized=false"
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P3.0e final evaluator replay — CALIBRATION ONLY' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Pinned code SHA: $labSha" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Matched references: V4=$($stats.v4_tracked_manual_references), primary=$($stats.primary_tracked_manual_references), secondary=$($stats.secondary_tracked_manual_references)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Reviewed no_chirp tracked proposals: V4=$($stats.v4_negative_tracked_proposals), primary=$($stats.primary_negative_tracked_proposals)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Local output: $output" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- No held-out WAV/JSON opened; P3.1 remains locked pending review and freeze certificate' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
