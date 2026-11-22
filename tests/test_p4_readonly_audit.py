@@ -6,9 +6,9 @@ from scripts.p30_freeze_inventory import MANIFEST_SHA
 
 
 def fixture():
-    p = [{"file": "calibration/wav/positive%02d.wav" % (i // 14),
+    p = [{"file": "calibration/wav/positive%02d.wav" % (i % 37),
           "chirp_id": str(i)} for i in range(493)]
-    # Ensure precisely 37 distinct positive WAVs (493 -> 36*14 + 1).
+    # Exactly 37 distinct positive WAVs, with unique chirp IDs.
     n = [{"wav": "calibration/wav/negative%03d.wav" % i,
           "duration_seconds": "10", "baseline_tracked_proposals": str(524 if i == 0 else 0)}
          for i in range(203)]
