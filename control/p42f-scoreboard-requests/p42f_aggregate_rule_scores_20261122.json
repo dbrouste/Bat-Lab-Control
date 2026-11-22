@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p42f-readonly-fixed-rule-scoreboard",
+  "note": "Read immutable P4.2e historical fixed-rule aggregate and publish only anonymized paired counts in runner logs; no held-out P3 access, no candidate selection."
+}
