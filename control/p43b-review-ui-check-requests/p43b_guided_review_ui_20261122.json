@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p43b-isolated-analyser-review-ui-tests",
+  "note": "Verify Bat-Acoustic-Analyser PR #18 exact pinned SHA with PySide6 offscreen tests on Windows runner; do not touch local analyser or audio."
+}
