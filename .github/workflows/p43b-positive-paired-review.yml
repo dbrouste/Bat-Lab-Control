@@ -1,0 +1,100 @@
+name: Bat Lab - P4.3b paired positive review (CALIBRATION ONLY)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p43b-paired-review-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  export:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Reproduce paired positive V4 curves into new 20-case review (never P3)
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -notmatch '^control/p43b-paired-review-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Exactly one P4.3b review request required'
+          }
+          $request = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($request.schema_version -ne 1 -or $request.mode -ne 'p43b-pinned-positive-pair-review' -or
+              @($request.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'Unrecognized P4.3b positive paired review request'
+          }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing runner laboratory checkout variable' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Missing lab Python' }
+          $data = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
+          $dataset = Join-Path $data 'dataset-v1'
+          $root = Join-Path $data 'lab-scientific-experiments'
+          $queue = Join-Path $root 'p42g-duration-review-45011063043\calibration_duration_review_queue.csv'
+          $source = Join-Path $root 'p42h-duration-review-45011988126'
+          $audit = Join-Path $root 'p43a-human-review-audit-45014701333'
+          $output = Join-Path $root "p43b-positive-paired-review-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $output) { throw 'Refuse to overwrite an existing review' }
+          $labSha = 'b26236c0d431c7c287e689c09ce95b6b2df83999'
+          $v4Sha = 'db919efb8db0bca3692385383762b50e9cd3ae16'
+          $work = Join-Path $env:RUNNER_TEMP "batlab-p43b-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $work) { throw 'Refuse to overwrite temporary scratch' }
+          New-Item -ItemType Directory -Path $work | Out-Null
+          $lab = Join-Path $work 'lab'
+          $processing = Join-Path $work 'processing'
+          & git clone --quiet --no-tags --branch experiment/p2-4-full-calibration-gate-20261122 'https://github.com/dbrouste/Bat-Chirp-Laboratory.git' $lab
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot clone scientific lab' }
+          & git -C $lab checkout --quiet --detach $labSha
+          if ($LASTEXITCODE -ne 0 -or (& git -C $lab rev-parse HEAD).Trim() -ne $labSha) {
+            throw 'Frozen laboratory revision mismatch'
+          }
+          & git clone --quiet --no-tags 'https://github.com/dbrouste/bat_full_spectrum_processing.git' $processing
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot clone pinned V4' }
+          & git -C $processing checkout --quiet --detach $v4Sha
+          if ($LASTEXITCODE -ne 0 -or (& git -C $processing rev-parse HEAD).Trim() -ne $v4Sha) {
+            throw 'Frozen V4 revision mismatch'
+          }
+          $old = $env:PYTHONPATH
+          try {
+            $env:PYTHONPATH = "$env:GITHUB_WORKSPACE;$lab;$processing"
+            & $python -B -m unittest discover -s tests -p test_p43b_positive_paired_review.py -v
+            if ($LASTEXITCODE -ne 0) { throw 'P4.3b synthetic paired-review tests failed' }
+            & $python -B -m scripts.p43b_positive_paired_review --dataset $dataset --lab $lab --processing $processing --source $source --audit $audit --queue $queue --output $output
+            if ($LASTEXITCODE -ne 0) { throw 'P4.3b exact positive candidate reproduction failed' }
+          } finally { $env:PYTHONPATH = $old }
+          $caseRows = @(Import-Csv -LiteralPath (Join-Path $output 'duration_p42g.analyser.csv'))
+          $history = @(Import-Csv -LiteralPath (Join-Path $output 'human_decisions.csv'))
+          $provenance = Get-Content -Raw -LiteralPath (Join-Path $output 'review_manifest.json') | ConvertFrom-Json
+          if ($provenance.schema -ne 'scientific_error_review_v1' -or
+              $provenance.cohort -ne 'development' -or
+              $provenance.cases -ne 20 -or
+              $provenance.review_only_paired_v4_manual -ne $true -or
+              $caseRows.Count -ne 20 -or
+              $caseRows[0].case_id -ne 'p42g_056' -or
+              @($caseRows | Where-Object { $_.partition -ne 'calibration' }).Count -ne 0 -or
+              @($history | Where-Object { $_.case_id -notin @($caseRows | ForEach-Object case_id) }).Count -ne 0) {
+            throw 'New positive pair case provenance/history invalid'
+          }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P4.3b — 20 matched positive calibration pairs' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- Replayed *only* pinned matched V4 candidate ordinals from five calibration WAVs.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- Original 94-case human decision project untouched. 20 historical decision series copied.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Review entrypoint: $output\duration_p42g.analyser.csv" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- p42g_056 appears first; only re-review it. No P3 or V4 modification.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }

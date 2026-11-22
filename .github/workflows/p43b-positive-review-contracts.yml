@@ -1,0 +1,33 @@
+name: Bat Lab - P4.3b positive review synthetic contracts
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/p43b_positive_paired_review.py'
+      - 'tests/test_p43b_positive_paired_review.py'
+      - '.github/workflows/p43b-positive-review-contracts.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run synthetic matched-positive export tests without audio corpus
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Runner Python missing' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          & $python -B -m unittest discover -s tests -p test_p43b_positive_paired_review.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Paired V4/manual calibration synthetic contracts failed' }
