@@ -124,17 +124,26 @@ def summarize_feature_rows(rows, expected_positive, expected_negatives):
 
 
 def discover_calibration_annotations(annotations_dir: Path, expected_names: set[str]):
-    """Recursively index calibration JSON without consulting manifest membership.
+    """Index only calibration annotation JSON, never enumerate test records.
 
-    Dataset builders may preserve subdirectories below calibration/annotations.
-    Only explicit P2 calibration WAV basenames are matched; ambiguity aborts.
+    Record count diagnostics reveal *structure*, not private filenames or keys.
+    Match expected P2 WAV basenames only, rejecting ambiguity.
     """
     annotations_dir = annotations_dir.resolve()
     require(annotations_dir.is_dir(), "missing calibration annotation folder")
     records = {}
+    inspected_files = 0
+    inspected_json = 0
+    inspected_keys = 0
+    suffixes = Counter()
     for entry in sorted(annotations_dir.rglob("*")):
-        if not entry.is_file() or entry.suffix.lower() != ".json":
+        if not entry.is_file():
             continue
+        inspected_files += 1
+        suffixes[entry.suffix.lower()] += 1
+        if entry.suffix.lower() != ".json":
+            continue
+        inspected_json += 1
         ann = entry.resolve()
         require(ann.is_relative_to(annotations_dir), "annotation escaped calibration tree")
         doc = read_json(ann)
@@ -142,11 +151,22 @@ def discover_calibration_annotations(annotations_dir: Path, expected_names: set[
                 "invalid calibration annotation JSON")
         for wav_name, record in doc["files"].items():
             require(isinstance(wav_name, str), "invalid annotation WAV key")
-            name = "calibration/wav/" + wav_name
+            inspected_keys += 1
+            normalized = wav_name.replace(chr(92), "/")
+            basename = Path(normalized).name
+            require(basename not in ("", ".", ".."), "invalid calibration JSON WAV key")
+            name = "calibration/wav/" + basename
             if name in expected_names:
                 require(name not in records, "ambiguous P2 calibration annotation")
                 records[name] = record
     missing = len(expected_names - set(records))
+    if missing:
+        print("P42C_CALIBRATION_INDEX_DIAGNOSTICS: " + json.dumps({
+            "files": inspected_files, "json": inspected_json,
+            "annotation_wav_keys": inspected_keys, "p2_matches": len(records),
+            "expected": len(expected_names), "suffix_counts": dict(suffixes),
+            "heldout_enumerated": False,
+        }, separators=(",", ":")), flush=True)
     require(missing == 0,
             f"missing {missing} of {len(expected_names)} frozen P2 calibration annotations")
     return records

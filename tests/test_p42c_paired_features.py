@@ -67,6 +67,17 @@ class Contracts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 discover_calibration_annotations(root, {"calibration/wav/one.wav"})
 
+
+    def test_calibration_json_windows_prefixed_key(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / "calibration" / "annotations"
+            root.mkdir(parents=True)
+            (root / "cases.json").write_text(
+                json.dumps({"files": {"original\\\\recording.wav": {"review_status": "no_chirp"}}}),
+                encoding="utf-8")
+            result = discover_calibration_annotations(root, {"calibration/wav/recording.wav"})
+            self.assertEqual(len(result), 1)
+
     def test_valid_frozen_calibration_only(self):
         by_wav, neg, tracked = validated_cohorts(*fixture())
         self.assertEqual((len(by_wav), len(neg), tracked), (37, 203, 390))
