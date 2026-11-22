@@ -281,7 +281,7 @@ def compute(args):
         if is_negative:
             require(negative_tracks == int(neg[name]["baseline_tracked_proposals"]),
                     "pinned V4 negative tracked proposal count drift")
-        if file_idx % 40 == 0 or file_idx == len(manifest):
+        if file_idx % 40 == 0 or file_idx == len(expected_names):
             print(f"P42C_PROGRESS: {file_idx}/240 calibration WAVs", flush=True)
     summary = summarize_feature_rows(rows, expected_positive, 524)
     return {
