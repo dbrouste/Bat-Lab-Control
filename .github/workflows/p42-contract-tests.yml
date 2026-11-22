@@ -1,0 +1,27 @@
+name: Bat Lab - P4.2 synthetic contract tests
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/p42_negative_risk.py'
+      - 'tests/test_p42_negative_risk.py'
+      - '.github/workflows/p42-contract-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-contracts:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test calibration cohort guards without accessing audio
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python -B -m unittest discover -s tests -p test_p42_negative_risk.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4.2 synthetic safety tests failed' }
