@@ -78,8 +78,15 @@ jobs:
           $python = $null
           foreach ($candidate in $candidates) {
             if (-not $candidate -or -not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
-            & $candidate -B -c "import pytest; import PySide6.QtWidgets" 2>$null
-            if ($LASTEXITCODE -eq 0) { $python = $candidate; break }
+            # Windows PowerShell 5 wraps native stderr as terminating
+            # NativeCommandError when ErrorActionPreference is Stop.
+            $oldPreference = $ErrorActionPreference
+            try {
+              $ErrorActionPreference = 'Continue'
+              & $candidate -B -c "import pytest; import PySide6.QtWidgets" 2>$null
+              $probeExit = $LASTEXITCODE
+            } finally { $ErrorActionPreference = $oldPreference }
+            if ($probeExit -eq 0) { $python = $candidate; break }
           }
           if (-not $python) {
             $python = $labPython
