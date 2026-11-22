@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.metadata
 import json
 import os
+import platform
 from pathlib import Path
 
 from scripts.p30f_freeze_readiness import (
@@ -65,6 +67,18 @@ def attest(evidence: dict, *, paths: dict[str, Path]) -> dict:
     require(final["detector_sha"] == DETECTOR_SHA and
             final["experiment_sha"] == EVALUATOR_SHA,
             "detector/evaluator source pin changed")
+    # Exact Python environment must match the previously frozen inventory.
+    # Inspect installed package metadata only (never test partition data).
+    packages = sorted(
+        (dist.metadata.get("Name", "").lower(), dist.version)
+        for dist in importlib.metadata.distributions()
+    )
+    environment_hash = hashlib.sha256(
+        json.dumps(packages, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    require(inventory.get("python_version") == platform.python_version() and
+            inventory.get("dependency_inventory_sha256") == environment_hash,
+            "Python/runtime dependency environment differs from P3.0b")
     return {
         "schema_version": 1,
         "status": "one_shot_preflight_verified_test_still_locked",

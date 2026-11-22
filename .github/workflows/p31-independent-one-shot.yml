@@ -1,0 +1,135 @@
+name: Bat Lab - P3.1 frozen independent test (ONE SHOT)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p31-one-shot-requests/p31_once_20261122.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  p31-independent-test:
+    name: Validate immutable freeze, atomically claim, run held-out ONCE
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: P3.1 exact signed-off proof, durable one-shot gate and independent evaluation
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REF -ne 'refs/heads/main' -or $env:GITHUB_EVENT_NAME -ne 'push') {
+            throw 'P3.1 only accepts one signed-off request on main'
+          }
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -ne 'control/p31-one-shot-requests/p31_once_20261122.json') {
+            throw 'P3.1 requires only the one frozen request commit, with no other changed files'
+          }
+          $nonce = 'p31-frozen-once-20261122-01'
+          $requestPath = $added[0]
+          $certificate = 'control/p31-freeze/freeze-20261122.json'
+          if (-not (Test-Path -LiteralPath $certificate -PathType Leaf)) { throw 'No scientific freeze certificate' }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'BATLAB_REPO_PATH is missing' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Pinned Python venv missing' }
+          $data = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
+          $prior = Join-Path $data 'lab-scientific-experiments'
+          $dataset = Join-Path $data 'dataset-v1'
+          $manifest = Join-Path $dataset 'manifest.csv'
+          $p30b = Join-Path $prior 'p30-inventory-44964032037\inventory.json'
+          $p30c = Join-Path $prior 'p30-matching-44974751398\matching_report.json'
+          $p30d = Join-Path $prior 'p30-evaluator-44975031160\report.json'
+          $p30e = Join-Path $prior 'p30e-evaluator-44991743045\report.json'
+          $p30f = Join-Path $prior 'p30f-readiness-44997491689\readiness.json'
+          $p30g = Join-Path $prior 'p30g-preflight-44999022572\preflight.json'
+          $lock = Join-Path $prior 'p31-independent-test-one-shot-20261122.lock'
+          $output = Join-Path $prior "p31-independent-$env:GITHUB_RUN_ID"
+          if (-not (Test-Path -LiteralPath $prior -PathType Container) -or
+              (Test-Path -LiteralPath $lock) -or (Test-Path -LiteralPath $output)) {
+            throw 'Independent test already consumed or output already exists; no retry allowed'
+          }
+          $readiness = Get-Content -Raw -LiteralPath $p30g | ConvertFrom-Json
+          if ($readiness.status -ne 'one_shot_preflight_verified_test_still_locked' -or
+              $readiness.p31_test_execution_approved -ne $false -or
+              $readiness.heldout_test_wav_json_opened -ne $false) {
+            throw 'P3.0g preflight evidence is missing or no longer locked'
+          }
+          & $python -B -m unittest discover -s tests -p test_p31_freeze_guard.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'One-shot guard synthetic tests failed' }
+          & $python -B -m unittest discover -s tests -p test_p30f_freeze_readiness.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P3.0f provenance tests failed' }
+          $temp = Join-Path $env:RUNNER_TEMP "p31-frozen-$env:GITHUB_RUN_ID"
+          $lab = Join-Path $temp 'lab'
+          $detector = Join-Path $temp 'detector'
+          if (Test-Path -LiteralPath $temp) { throw 'Temporary P3.1 worktree already exists' }
+          New-Item -Path $temp -ItemType Directory | Out-Null
+          & git clone --quiet --no-tags --branch experiment/p3-independent-evaluator-20261122 'https://github.com/dbrouste/Bat-Chirp-Laboratory.git' $lab
+          if ($LASTEXITCODE -ne 0) { throw 'Could not clone P3.1 pinned evaluator' }
+          $labSha = '6e2ad6126dfa3a27989ccf15b81732d0e018912f'
+          & git -C $lab checkout --quiet --detach $labSha
+          if ($LASTEXITCODE -ne 0 -or (& git -C $lab rev-parse HEAD).Trim() -ne $labSha) {
+            throw 'P3.1 evaluator has drifted'
+          }
+          & git clone --quiet --no-tags 'https://github.com/dbrouste/bat_full_spectrum_processing.git' $detector
+          if ($LASTEXITCODE -ne 0) { throw 'Could not clone original V4 detector' }
+          $detectorSha = 'db919efb8db0bca3692385383762b50e9cd3ae16'
+          & git -C $detector checkout --quiet --detach $detectorSha
+          if ($LASTEXITCODE -ne 0 -or (& git -C $detector rev-parse HEAD).Trim() -ne $detectorSha) {
+            throw 'Original V4 source has drifted'
+          }
+          $env:PYTHONPATH = "$lab;$detector"
+          Push-Location $lab
+          try {
+            & $python -B -m unittest discover -s tests -p test_p31_independent_eval.py -v
+            if ($LASTEXITCODE -ne 0) { throw 'P3.1 evaluator synthetic contract failure' }
+            & $python -B -m unittest discover -s tests -p test_p24_full_calibration_gates.py -v
+            if ($LASTEXITCODE -ne 0) { throw 'Pinned P2.4 gate regression failure' }
+          }
+          finally { Pop-Location }
+          # Everything above is calibration/proof ONLY; held-out access is still locked.
+          $source = Join-Path $lab 'experiments\p31_independent_eval.py'
+          & $python -B -m scripts.p31_freeze_guard --mode consume --readiness $p30f --report $p30e --matching $p30c --previous $p30d --inventory $p30b --manifest $manifest --evaluator $source --protocol docs/p3/p30e-final-pre-freeze.md --freeze-proof $certificate --request $requestPath --nonce $nonce --claim-file $lock --run-id $env:GITHUB_RUN_ID
+          if ($LASTEXITCODE -ne 0) { throw 'Freeze proof rejected or independent test already consumed; never open test data' }
+          # At this point the durable file exists. It MUST NOT be removed on failure.
+          Push-Location $lab
+          try {
+            & $python -B -m experiments.p31_independent_eval --dataset $dataset --processing $detector --output $output --partition test --expected-evaluator-sha $labSha --freeze-proof (Join-Path $env:GITHUB_WORKSPACE $certificate) --p30c-report $p30c --request-nonce $nonce
+            if ($LASTEXITCODE -ne 0) { throw 'P3.1 single independent test failed; one-shot is consumed, do not retry' }
+          }
+          finally { Pop-Location }
+          $report = Get-Content -Raw -LiteralPath (Join-Path $output 'report.json') | ConvertFrom-Json
+          if ($report.status -ne 'complete' -or $report.partition -ne 'test' -or
+              $report.independent_validation -ne $true -or
+              $report.scientific_merge_authorized -ne $false -or
+              $report.no_parameter_tuning -ne $true -or
+              $report.experiment_sha -ne $labSha -or
+              $report.detector_sha -ne $detectorSha -or
+              $report.dataset_manifest_sha256 -ne 'de326bd6f9aeb25d7792968db6ad46b5f0a7eeb8c7ae4dbad87e046810a03e31') {
+            throw 'Independent report integrity invalid; do NOT re-run or retune'
+          }
+          $s = $report.statistics
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P3.1 — one-shot independent run FINISHED (no automatic promotion)' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Pinned evaluator: $labSha; original V4: $detectorSha" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Manual chirps: $($s.manual_references); reviewed no_chirp WAVs: $($s.reviewed_negative_wavs); sessions: $($s.recording_groups)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- V4 matched: $($s.v4_tracked_manual_references); primary matched: $($s.primary_tracked_manual_references)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- V4 negative proposals: $($s.v4_negative_tracked_proposals); primary: $($s.primary_negative_tracked_proposals)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Paired delta: $($s.primary_paired_recall_delta); uncertainty: $($s.primary_recall_cluster_ci95)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Human review eligible: $($s.promotion_candidate_eligible_for_human_review); scientific auto-merge: FALSE" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Local report: $output" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Permanent consumed one-shot ledger: $lock (NEVER delete/re-run)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
