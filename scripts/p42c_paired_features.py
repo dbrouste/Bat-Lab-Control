@@ -155,7 +155,12 @@ def discover_calibration_annotations(annotations_dir: Path, expected_names: set[
             normalized = wav_name.replace(chr(92), "/")
             basename = Path(normalized).name
             require(basename not in ("", ".", ".."), "invalid calibration JSON WAV key")
-            name = "calibration/wav/" + basename
+            # The frozen dataset builder preserves source-relative session folders:
+            # calibration/annotations/<session>/*.json -> calibration/wav/<session>/*.wav.
+            # Matching on basename alone drops all nested P2 identities and can
+            # conflate identical WAV names in distinct sessions.
+            session_path = ann.relative_to(annotations_dir).parent
+            name = (Path("calibration/wav") / session_path / basename).as_posix()
             if name in expected_names:
                 require(name not in records, "ambiguous P2 calibration annotation")
                 records[name] = record
