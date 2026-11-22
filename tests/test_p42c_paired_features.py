@@ -1,10 +1,13 @@
 """Synthetic fail-closed contracts for P4.2c without audio or any test split."""
 import copy
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from scripts.p30_freeze_inventory import MANIFEST_SHA, DETECTOR_SHA, P2_SHA
 from scripts.p42c_paired_features import (
-    validated_cohorts, classify_with_manual, summarize_feature_rows,
+    validated_cohorts, classify_with_manual, summarize_feature_rows,    discover_calibration_annotations,
 )
 
 
@@ -33,6 +36,37 @@ def fixture():
 
 
 class Contracts(unittest.TestCase):
+
+    def test_recursive_calibration_annotation_discovery(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / "calibration" / "annotations"
+            nested = root / "session" / "review"
+            nested.mkdir(parents=True)
+            (nested / "one.json").write_text(
+                json.dumps({"files": {"one.wav": {"review_status": "no_chirp"}}}),
+                encoding="utf-8")
+            result = discover_calibration_annotations(
+                root, {"calibration/wav/one.wav"})
+            self.assertEqual(result["calibration/wav/one.wav"]["review_status"], "no_chirp")
+
+    def test_duplicate_nested_annotation_rejected(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / "calibration" / "annotations"
+            root.mkdir(parents=True)
+            for name in ("a.json", "b.json"):
+                (root / name).write_text(
+                    json.dumps({"files": {"one.wav": {"review_status": "no_chirp"}}}),
+                    encoding="utf-8")
+            with self.assertRaises(ValueError):
+                discover_calibration_annotations(root, {"calibration/wav/one.wav"})
+
+    def test_missing_calibration_annotation_rejected(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / "calibration" / "annotations"
+            root.mkdir(parents=True)
+            with self.assertRaises(ValueError):
+                discover_calibration_annotations(root, {"calibration/wav/one.wav"})
+
     def test_valid_frozen_calibration_only(self):
         by_wav, neg, tracked = validated_cohorts(*fixture())
         self.assertEqual((len(by_wav), len(neg), tracked), (37, 203, 390))
