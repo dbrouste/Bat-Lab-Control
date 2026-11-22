@@ -1,6 +1,7 @@
 """Synthetic fail-closed contracts for P4.2c without audio or any test split."""
 import copy
 import json
+import inspect
 import tempfile
 import unittest
 from pathlib import Path
@@ -100,6 +101,13 @@ class Contracts(unittest.TestCase):
                 discover_calibration_annotations(
                     root, {"calibration/wav/A/recording.wav",
                            "calibration/wav/B/recording.wav"})
+
+
+    def test_no_parsed_manifest_dependency_in_calibration_loop(self):
+        from scripts.p42c_paired_features import compute
+        source = inspect.getsource(compute)
+        self.assertNotIn("len(manifest)", source)
+        self.assertIn("file_idx == len(expected_names)", source)
 
     def test_valid_frozen_calibration_only(self):
         by_wav, neg, tracked = validated_cohorts(*fixture())
