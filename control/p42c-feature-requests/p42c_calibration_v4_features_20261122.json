@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p42c-pinned-calibration-v4-features",
+  "note": "One-shot P4.2c descriptive baseline V4 track features; frozen calibration only, no held-out replay or detector promotion."
+}
