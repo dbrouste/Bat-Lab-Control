@@ -131,6 +131,14 @@ def discover_calibration_annotations(annotations_dir: Path, expected_names: set[
     """
     annotations_dir = annotations_dir.resolve()
     require(annotations_dir.is_dir(), "missing calibration annotation folder")
+    # P2 WAV references may retain session subfolders, whereas JSON files
+    # index WAV records by the basename. Never fabricate a flattened P2 path.
+    expected_by_basename = {}
+    for original in expected_names:
+        base = Path(original).name
+        require(base and base not in expected_by_basename,
+                "ambiguous basename across frozen P2 calibration WAVs")
+        expected_by_basename[base] = original
     records = {}
     inspected_files = 0
     inspected_json = 0
@@ -155,10 +163,10 @@ def discover_calibration_annotations(annotations_dir: Path, expected_names: set[
             normalized = wav_name.replace(chr(92), "/")
             basename = Path(normalized).name
             require(basename not in ("", ".", ".."), "invalid calibration JSON WAV key")
-            name = "calibration/wav/" + basename
-            if name in expected_names:
-                require(name not in records, "ambiguous P2 calibration annotation")
-                records[name] = record
+            if basename in expected_by_basename:
+                original = expected_by_basename[basename]
+                require(original not in records, "ambiguous P2 calibration annotation")
+                records[original] = record
     missing = len(expected_names - set(records))
     if missing:
         print("P42C_CALIBRATION_INDEX_DIAGNOSTICS: " + json.dumps({
