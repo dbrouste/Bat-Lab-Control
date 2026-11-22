@@ -1,0 +1,94 @@
+name: Bat Lab - P4.2c paired V4 track features (calibration ONLY)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p42c-feature-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  features:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Pinned V4 trajectory features on positive manual matches and reviewed negatives
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -notmatch '^control/p42c-feature-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Exactly one new P4.2c request required'
+          }
+          $request = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($request.schema_version -ne 1 -or $request.mode -ne 'p42c-pinned-calibration-v4-features' -or
+              @($request.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'Invalid P4.2c one-shot request'
+          }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing pinned lab environment' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Pinned Python unavailable' }
+          $data = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
+          $dataset = Join-Path $data 'dataset-v1'
+          $p2 = Join-Path $data 'lab-scientific-experiments\p2-44887277704'
+          $output = Join-Path $data "lab-scientific-experiments\p42c-features-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $output) { throw 'Refusing to overwrite any prior feature output' }
+          $work = Join-Path $env:RUNNER_TEMP "p42c-pinned-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $work) { throw 'Experiment checkout already exists' }
+          New-Item -ItemType Directory -Path $work | Out-Null
+          $lab = Join-Path $work 'lab'
+          $detector = Join-Path $work 'detector'
+          $labSha = 'b26236c0d431c7c287e689c09ce95b6b2df83999'
+          $detectorSha = 'db919efb8db0bca3692385383762b50e9cd3ae16'
+          & git clone --quiet --no-tags --branch experiment/p2-4-full-calibration-gate-20261122 'https://github.com/dbrouste/Bat-Chirp-Laboratory.git' $lab
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned lab clone failed' }
+          & git -C $lab checkout --quiet --detach $labSha
+          if ($LASTEXITCODE -ne 0 -or (& git -C $lab rev-parse HEAD).Trim() -ne $labSha) {
+            throw 'Experimental lab code SHA changed'
+          }
+          & git clone --quiet --no-tags 'https://github.com/dbrouste/bat_full_spectrum_processing.git' $detector
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned V4 clone failed' }
+          & git -C $detector checkout --quiet --detach $detectorSha
+          if ($LASTEXITCODE -ne 0 -or (& git -C $detector rev-parse HEAD).Trim() -ne $detectorSha) {
+            throw 'Reference V4 SHA drift'
+          }
+          $oldPath = $env:PYTHONPATH
+          try {
+            $env:PYTHONPATH = "$env:GITHUB_WORKSPACE;$lab;$detector"
+            & $python -B -m unittest discover -s tests -p test_p42c_paired_features.py -v
+            if ($LASTEXITCODE -ne 0) { throw 'P4.2c synthetic label and feature tests failed' }
+            & $python -B -m scripts.p42c_paired_features --dataset $dataset --lab $lab --processing $detector --p2 $p2 --output $output
+            if ($LASTEXITCODE -ne 0) { throw 'P4.2c pinned calibration feature extraction failed' }
+          } finally { $env:PYTHONPATH = $oldPath }
+          $report = Get-Content -Raw -LiteralPath (Join-Path $output 'report.json') | ConvertFrom-Json
+          if ($report.status -ne 'p42c_calibration_features_descriptive_only' -or
+              $report.manual_references -ne 493 -or $report.matched_v4_refs -ne 401 -or
+              $report.negative_v4_tracked_proposals -ne 524 -or
+              $report.negative_wavs_with_v4_tracks -ne 102 -or
+              $report.threshold_selected -ne $false -or
+              $report.p3_independent_test_reopened -ne $false -or
+              $report.scientific_merge_authorized -ne $false) {
+            throw 'P4.2c scientific safety and baseline totals violated'
+          }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P4.2c — paired V4 trajectory features on calibration' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Matched V4 reference chirps: $($report.matched_v4_refs); tracked: $($report.tracked_v4_manual_references)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Baseline reviewed-negative tracked proposals: $($report.negative_v4_tracked_proposals)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Output: $output\paired_v4_features.csv" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- No parameter tuning, no held-out test, no scientific code merge.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
