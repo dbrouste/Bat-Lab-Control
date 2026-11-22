@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p43b-pinned-positive-pair-review",
+  "note": "Replay exactly 20 pinned V4-positive calibration pair curves, original decision history unchanged; p42g_056 first, original P3 locked."
+}
