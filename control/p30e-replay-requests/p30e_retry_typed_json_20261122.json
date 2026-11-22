@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p30e-final-evaluator-calibration-replay",
+  "note": "Retry after fixing diagnostic gate; first validate prior calibration report typed JSON and stop before audio if genuine drift."
+}
