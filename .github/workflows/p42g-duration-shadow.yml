@@ -1,0 +1,74 @@
+name: Bat Lab - P4.2g 1ms isolated posttrack shadow filter (calibration ONLY)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p42g-shadow-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  review:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Pure shadow 1ms post-tracker review of frozen calibration CSVs
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -notmatch '^control/p42g-shadow-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Exactly one new P4.2g request required'
+          }
+          $request = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($request.schema_version -ne 1 -or $request.mode -ne 'p42g-fixed-1ms-posttrack-shadow-review' -or
+              @($request.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'Invalid P4.2g one-shot request'
+          }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing Python environment' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Missing pinned Python' }
+          $data = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
+          $root = Join-Path $data 'lab-scientific-experiments'
+          $features = Join-Path $root 'p42c-features-45005233703'
+          $screen = Join-Path $root 'p42e-fixed-screen-45006641819'
+          $output = Join-Path $root "p42g-duration-review-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $output) { throw 'Refusing to overwrite existing scientific output' }
+          & $python -B -m unittest discover -s tests -p test_p42g_duration_shadow_review.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4.2g shadow review contracts failed' }
+          & $python -B -m scripts.p42g_duration_shadow_review --features $features --screen $screen --output $output
+          if ($LASTEXITCODE -ne 0) { throw 'P4.2g fixed-rule calibration shadow evaluation failed' }
+          $report = Get-Content -Raw -LiteralPath (Join-Path $output 'summary.json') | ConvertFrom-Json
+          if ($report.status -ne 'p42g_duration_1ms_shadow_filter_review_only' -or
+              $report.calibration_positive_tracks_lost -ne 0 -or
+              $report.calibration_negative_proposals_suppressed -ne 54 -or
+              $report.calibration_negative_proposals_retained -ne 470 -or
+              $report.review_queue_suppressed_negative_proposals -ne 54 -or
+              $report.no_new_parameter_selected -ne $true -or
+              $report.no_audio_or_annotation_opened -ne $true -or
+              $report.no_p3_test_replay -ne $true -or
+              $report.no_scientific_merge_authorized -ne $true) {
+            throw 'P4.2g exact paired fixed-rule protection failed'
+          }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P4.2g — fixed 1ms post-tracking shadow review (calibration only)' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- 401/401 baseline manually matched V4 chirps retained; 54/524 reviewed-negative tracked proposals suppressed in a shadow comparison.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Affected negative WAVs: $($report.negative_wavs_with_suppressed_proposals)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Runner-local review queue: $output\calibration_duration_review_queue.csv" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- Review decisions pending, no new measurements, no production filter, no P3 replay, no automatic scientific promotion.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
