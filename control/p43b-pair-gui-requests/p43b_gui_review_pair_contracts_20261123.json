@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p43b-paired-gui-source-and-pure-contracts",
+  "note": "Validate exact Analyser PR #19 pair matching and syntax with no Qt dependency on runner; P3 remains locked."
+}
