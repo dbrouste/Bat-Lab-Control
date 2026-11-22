@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p30h-frozen-rehearsal-no-test",
+  "note": "Validate exact frozen protocol, unchanged runtime and one-shot guard without any held-out access or ledger claim."
+}
