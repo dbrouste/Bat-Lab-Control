@@ -1,0 +1,27 @@
+name: Bat Lab - P4.2g duration shadow synthetic contracts
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/p42g_duration_shadow_review.py'
+      - 'tests/test_p42g_duration_shadow_review.py'
+      - '.github/workflows/p42g-contract-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-contracts:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify no V4 change or hidden test evaluation for 1ms shadow
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python -B -m unittest discover -s tests -p test_p42g_duration_shadow_review.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4.2g 1ms shadow synthetic contracts failed' }
