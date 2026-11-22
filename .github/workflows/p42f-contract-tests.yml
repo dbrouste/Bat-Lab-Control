@@ -1,0 +1,27 @@
+name: Bat Lab - P4.2f scoreboard synthetic contracts
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/p42f_publish_scoreboard.py'
+      - 'tests/test_p42f_publish_scoreboard.py'
+      - '.github/workflows/p42f-contract-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-contracts:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test aggregate-only historical rule scoreboard
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python -B -m unittest discover -s tests -p test_p42f_publish_scoreboard.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4.2f synthetic tests failed' }
