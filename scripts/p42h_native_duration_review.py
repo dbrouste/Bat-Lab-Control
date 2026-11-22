@@ -129,7 +129,8 @@ def candidate_time_frequency(candidate, curve, duration_ms):
 
 
 def assemble_stage(stage, dataset, queue, annotation_sources,
-                   detector, bench, sf, np, hybrid_candidates, track):
+                   detector, bench, sf, np, hybrid_candidates, track,
+                   remove_excluded_references):
     workspace = stage / "analyser_workspace"
     by_wav = defaultdict(list)
     for row in queue:
@@ -156,7 +157,8 @@ def assemble_stage(stage, dataset, queue, annotation_sources,
         if y.ndim == 2:
             y = np.mean(y, axis=1)
         baseline, _, _ = hybrid_candidates(y, int(sr), detector)
-        original_manual = bench._manual_annotations(original_entry)
+        selected_entry = remove_excluded_references({wav_name: original_entry})[0][wav_name]
+        original_manual = bench._manual_annotations(selected_entry)
         matches = (dict((i, j) for i, j in bench.match_candidates(
                     baseline, original_manual, geometry_mode="square_normals_v1"))
                    if pos else {})
@@ -332,6 +334,7 @@ def build(args):
     import numpy as np
     import soundfile as sf
     from benchmark import reassignment_detector_seeds as bench
+    from laboratory.runner import remove_excluded_references
     import bat_analysis.detection as detector
     from experiments.p2_hybrid_trajectory import (
         revision, hybrid_candidates,
@@ -369,7 +372,8 @@ def build(args):
     stage = Path(tempfile.mkdtemp(prefix=".p42h-review-", dir=output.parent))
     try:
         count = assemble_stage(stage, dataset, rows, selected, detector, bench,
-                               sf, np, hybrid_candidates, track)
+                               sf, np, hybrid_candidates, track,
+                               remove_excluded_references)
         os.replace(stage, output)
     finally:
         if stage.exists():
