@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p43b-isolated-analyser-review-ui-tests",
+  "note": "Retry exact private analyser PR #18 Qt GUI checks after isolated Qt test dependencies fix. No local source editing."
+}
