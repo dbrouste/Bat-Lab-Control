@@ -1,0 +1,67 @@
+name: Bat Lab - P4.2b calibration V4 negative review queue
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p42b-review-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  review:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Audit prior risk and create separate calibration review shortlist
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -notmatch '^control/p42b-review-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Exactly one P4.2b request required'
+          }
+          $request = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($request.schema_version -ne 1 -or $request.mode -ne 'p42b-calibration-negative-review-only' -or
+              @($request.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'Invalid P4.2b one-shot request'
+          }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing laboratory path' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Missing lab Python' }
+          $data = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
+          $output = Join-Path $data "lab-scientific-experiments\p42b-review-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $output) { throw 'Refusing to overwrite scientific output' }
+          & $python -B -m unittest discover -s tests -p test_p42b_review_queue.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4.2b review safety tests failed' }
+          & $python -B -m scripts.p42b_review_queue --data-root $data --output $output
+          if ($LASTEXITCODE -ne 0) { throw 'P4.2b review generation failed' }
+          $result = Get-Content -Raw -LiteralPath (Join-Path $output 'summary.json') | ConvertFrom-Json
+          if ($result.status -ne 'p42b_calibration_negative_acoustic_review_queue_only' -or
+              $result.scientific_merge_authorized -ne $false -or
+              $result.independent_test_reopened -ne $false -or
+              $result.review_high_burden_wavs -ne 20 -or
+              $result.review_zero_proposal_controls -ne 10) {
+            throw 'P4.2b report safety guards failed'
+          }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P4.2b — calibration-only acoustic review shortlist' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Top 20 baseline proposals: $($result.v4_tracks_in_top20_review) / 524" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Shortlist: 20 high-burden and 10 zero-proposal controls" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Native analyzer queue: $output\negative_review_queue.csv" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- Review-only: no sound/annotation opened, no threshold selection, no held-out replay.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
