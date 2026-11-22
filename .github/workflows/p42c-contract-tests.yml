@@ -1,0 +1,27 @@
+name: Bat Lab - P4.2c synthetic guard tests
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/p42c_paired_features.py'
+      - 'tests/test_p42c_paired_features.py'
+      - '.github/workflows/p42c-contract-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-contracts:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate strict label partition, no thresholds or test access
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python -B -m unittest discover -s tests -p test_p42c_paired_features.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4.2c contracts failed' }
