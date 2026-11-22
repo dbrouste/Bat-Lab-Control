@@ -78,9 +78,26 @@ class NativeDurationContracts(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_review_queue(rows, summary)
 
+
+    def test_near_threshold_csv_rounding_requires_original_keeps_flag(self):
+        rows, summary = fixture()
+        rows[0]["track_duration_ms"] = "1"
+        self.assertEqual(len(validate_review_queue(rows, summary)), 94)
+        # But a duration clearly on the wrong side cannot be accepted.
+        rows[0]["track_duration_ms"] = "1.00001"
+        with self.assertRaises(ValueError):
+            validate_review_queue(rows, summary)
+
+    def test_near_threshold_label_cannot_be_overridden(self):
+        rows, summary = fixture()
+        rows[0]["track_duration_ms"] = "1"
+        rows[0]["filter_keeps"] = "True"
+        with self.assertRaises(ValueError):
+            validate_review_queue(rows, summary)
+
     def test_duration_rule_boundary_rejected_on_mismatch(self):
         rows, summary = fixture()
-        rows[0]["track_duration_ms"] = "1.0"
+        rows[0]["track_duration_ms"] = "1.01"
         with self.assertRaises(ValueError):
             validate_review_queue(rows, summary)
 
