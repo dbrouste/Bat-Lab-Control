@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p30-evaluator-calibration-replay",
+  "note": "Calibration-only full evaluator replay; independent test locked."
+}
