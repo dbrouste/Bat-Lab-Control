@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p30g-one-shot-preflight-test-locked",
+  "note": "Run immutable evidence preflight, do not read independent test, do not consume one-shot lock"
+}
