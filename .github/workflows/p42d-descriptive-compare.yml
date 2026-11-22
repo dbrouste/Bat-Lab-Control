@@ -1,0 +1,76 @@
+name: Bat Lab - P4.2d frozen calibration feature distributions (NO audio access)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p42d-compare-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  p42d:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Compare frozen P4.2c feature CSV and provenance JSON only
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -notmatch '^control/p42d-compare-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Exactly one new P4.2d compare request required'
+          }
+          $request = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($request.schema_version -ne 1 -or $request.mode -ne 'p42d-descriptive-existing-v4-features' -or
+              @($request.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'Invalid P4.2d request'
+          }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing lab Python path' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Missing pinned lab Python' }
+          $data = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
+          $root = Join-Path $data 'lab-scientific-experiments'
+          $source = Join-Path $root 'p42c-features-45005233703'
+          $output = Join-Path $root "p42d-descriptive-$env:GITHUB_RUN_ID"
+          if (-not (Test-Path -LiteralPath (Join-Path $source 'paired_v4_features.csv') -PathType Leaf) -or
+              -not (Test-Path -LiteralPath (Join-Path $source 'report.json') -PathType Leaf) -or
+              (Test-Path -LiteralPath $output)) {
+            throw 'P4.2c immutable feature source is missing or output already exists'
+          }
+          & $python -B -m unittest discover -s tests -p test_p42d_feature_compare.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4.2d synthetic cohort tests failed' }
+          & $python -B -m scripts.p42d_feature_compare --source $source --output $output
+          if ($LASTEXITCODE -ne 0) { throw 'P4.2d descriptive feature audit failed' }
+          $report = Get-Content -Raw -LiteralPath (Join-Path $output 'summary.json') | ConvertFrom-Json
+          if ($report.status -ne 'p42d_descriptive_calibration_comparison_only' -or
+              $report.v4_matched_and_tracked_reference_count -ne 401 -or
+              $report.v4_negative_proposal_count -ne 524 -or
+              $report.thresholds_selected -ne $false -or
+              $report.classifier_trained -ne $false -or
+              $report.p3_test_reopened -ne $false -or
+              $report.scientific_merge_authorized -ne $false) {
+            throw 'P4.2d interpretation or test-lock integrity guard failed'
+          }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P4.2d — immutable calibration V4 feature comparison' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- 401 manually matched/tracked V4 chirps; 524 tracked V4 proposals on reviewed no_chirp WAVs' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Normal profiles positive: $($report.cohorts.manual_matched_v4_tracked.normal_profile_available_count)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Normal profiles negative: $($report.cohorts.reviewed_no_chirp_v4_tracked_proposal.normal_profile_available_count)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Read-only descriptive report: $output\summary.md" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- No new WAV/JSON reads, no parameter selection, no independent test replay.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
