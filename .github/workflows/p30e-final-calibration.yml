@@ -59,6 +59,20 @@ jobs:
           $env:PYTHONIOENCODING = 'utf-8'
           $env:PYTHONNOUSERSITE = '1'
           $env:PYTHONPATH = "$lab;$detector"
+          # The prior P3.0e run finished processing and wrote its report,
+          # but Windows PowerShell rejected its diagnostic field counting. Before
+          # consuming audio again, validate the same JSON with typed Python.
+          & $python -B -m unittest discover -s tests -p test_p30e_diagnostic_gate.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P3.0e JSON diagnostic safety tests failed' }
+          $p30c = Join-Path $data 'lab-scientific-experiments\p30-matching-44974751398\matching_report.json'
+          $p30d = Join-Path $data 'lab-scientific-experiments\p30-evaluator-44975031160\report.json'
+          $previousP30e = Join-Path $data 'lab-scientific-experiments\p30e-evaluator-44989428835\report.json'
+          foreach ($file in @($p30c, $p30d, $previousP30e)) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw 'Prior P3 calibration evidence missing' }
+          }
+          & $python -B -m scripts.p30e_diagnostic_gate --report $previousP30e --matching $p30c --previous $p30d
+          if ($LASTEXITCODE -ne 0) { throw 'Previous P3.0e JSON has real diagnostic drift; do not rerun audio' }
+          Write-Host 'P30E_PRIOR_REPORT_CONFIRMED: typed JSON coherent; PowerShell property counting failed'
           Push-Location $lab
           try {
             & $python -B -m unittest discover -s tests -p test_p31_independent_eval.py -v
@@ -87,25 +101,6 @@ jobs:
               $report.no_parameter_tuning -ne $true) {
             throw 'Final evaluator science outcome differs from preregistered calibration'
           }
-          if ($stats.snr_strata.PSObject.Properties.Count -ne 3 -or
-              $stats.snr_strata.low_le15 -eq $null -or
-              $stats.snr_strata.medium_15_35 -eq $null -or
-              $stats.snr_strata.high_ge35 -eq $null -or
-              ($stats.snr_strata.low_le15.manual_refs +
-               $stats.snr_strata.medium_15_35.manual_refs +
-               $stats.snr_strata.high_ge35.manual_refs) -ne 493) {
-            throw 'SNR diagnostic partitions do not cover all manual references'
-          }
-          if ($stats.per_session.PSObject.Properties.Count -ne 5 -or
-              ($stats.per_session.PSObject.Properties.Value | Measure-Object -Property manual_refs -Sum).Sum -ne 493 -or
-              ($stats.per_session.PSObject.Properties.Value | Measure-Object -Property reviewed_negative_wavs -Sum).Sum -ne 203) {
-            throw 'Per-session cohort counts inconsistent with calibration'
-          }
-          if ($stats.paired_geometric_diagnostics.unit -ne 'kHz_eq' -or
-              $stats.paired_geometric_diagnostics.signed_perpendicular_error_available -ne $false -or
-              $stats.paired_geometric_diagnostics.pair_count -le 0) {
-            throw 'Geometry diagnostic must use absolute perpendicular units, not vertical or signed'
-          }
           $p30c = Join-Path $data 'lab-scientific-experiments\p30-matching-44974751398\matching_report.json'
           if (-not (Test-Path -LiteralPath $p30c)) { throw 'Missing immutable P3.0c evidence' }
           $matching = Get-Content -Raw -LiteralPath $p30c | ConvertFrom-Json
@@ -126,6 +121,9 @@ jobs:
               $old.statistics.primary_negative_tracked_proposals -ne $stats.primary_negative_tracked_proposals) {
             throw 'P3.0d to P3.0e baseline drift'
           }
+          # Independent typed structural gate; no implicit Windows property count.
+          & $python -B -m scripts.p30e_diagnostic_gate --report (Join-Path $output 'report.json') --matching $p30c --previous $p30d
+          if ($LASTEXITCODE -ne 0) { throw 'P3.0e structured SNR/session/geometry validation failed' }
           $scriptHash = (Get-FileHash -LiteralPath (Join-Path $lab 'experiments\p31_independent_eval.py') -Algorithm SHA256).Hash.ToLowerInvariant()
           $reportHash = (Get-FileHash -LiteralPath (Join-Path $output 'report.json') -Algorithm SHA256).Hash.ToLowerInvariant()
           Write-Host "P30E_FINAL_REPLAY: evaluator_sha=$labSha evaluator_py_sha256=$scriptHash report_sha256=$reportHash"
