@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p30-matching-replay",
+  "note": "P3.0c read-only synthetic matching + calibration fingerprint verification; independent test locked."
+}
