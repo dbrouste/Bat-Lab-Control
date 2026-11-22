@@ -1,0 +1,29 @@
+name: Bat Lab - P4.2d descriptive comparison synthetic tests
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/p42d_feature_compare.py'
+      - 'tests/test_p42d_feature_compare.py'
+      - '.github/workflows/p42d-contract-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-contracts:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify comparison conservation, missingness and held-out exclusion
+        shell: powershell
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python -B -m unittest discover -s tests -p test_p42d_feature_compare.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4.2d contracts failed' }
