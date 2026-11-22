@@ -1,0 +1,75 @@
+name: Bat Lab - P4.3a local human review summary (calibration only)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p43a-review-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  review:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Read verified P4.2h decisions and report per-WAV calibration cohorts
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -notmatch '^control/p43a-review-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Exactly one P4.3a request commit required'
+          }
+          $request = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($request.schema_version -ne 1 -or $request.mode -ne 'p43a-calibration-human-review-summary' -or
+              @($request.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'Invalid review-audit request'
+          }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Runner Python location unavailable' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Missing runner Python' }
+          $data = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
+          $root = Join-Path $data 'lab-scientific-experiments'
+          $project = Join-Path $root 'p42h-duration-review-45011988126'
+          $output = Join-Path $root "p43a-human-review-audit-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $output) { throw 'Refusing to overwrite existing audit' }
+          & $python -B -m unittest discover -s tests -p test_p43a_review_audit.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4.3a contract tests failed' }
+          & $python -B -m scripts.p43a_review_audit --project $project --output $output
+          if ($LASTEXITCODE -ne 0) { throw 'P4.3a read-only scientific human audit failed' }
+          $summary = Get-Content -Raw -LiteralPath (Join-Path $output 'summary.json') | ConvertFrom-Json
+          if ($summary.status -ne 'p43a_calibration_human_review_audit_only' -or
+              $summary.cases_total -ne 94 -or
+              $summary.reviewed_cases -ne 94 -or
+              $summary.pending_cases_count -ne 0 -or
+              $summary.independent_validation -ne $false -or
+              $summary.v4_detector_changed -ne $false -or
+              $summary.p3_independent_test_reopened -ne $false -or
+              $summary.scientific_merge_authorized -ne $false) {
+            throw 'Review completion/safety gate failed: inspect local summary'
+          }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P4.3a — 94 manual decisions, calibration only' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "Reviewed cases: $($summary.reviewed_cases)/$($summary.cases_total)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            foreach ($group in $summary.per_group.PSObject.Properties) {
+              "$($group.Name): $($group.Value.cases) cases across $($group.Value.distinct_calibration_wavs) distinct calibration WAVs" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            }
+            "Positive manual/reference conflicts: $(@($summary.positive_reference_conflict_case_ids) -join ', ')" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Immutable local report: $output\summary.json" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- Raw decisions never uploaded to GitHub, no detector changes or independent P3 replay.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
