@@ -44,8 +44,8 @@ jobs:
             throw 'Unknown P4.3b review UI request'
           }
           if (-not $env:BATLAB_REPO_PATH) { throw 'BATLAB_REPO_PATH missing' }
-          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
-          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Runner Python missing' }
+          $labPython = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $labPython -PathType Leaf)) { throw 'Runner Python missing' }
           $localAnalyser = Join-Path (Split-Path -Parent $env:BATLAB_REPO_PATH) 'Bat-Acoustic-Analyser'
           if (-not (Test-Path -LiteralPath (Join-Path $localAnalyser '.git'))) { throw 'Local analyser .git unavailable' }
           $remoteUrl = (& git -C $localAnalyser remote get-url origin).Trim()
@@ -67,8 +67,29 @@ jobs:
           if (@(& git -C $target status --porcelain).Count -gt 0) {
             throw 'Reviewer checkout unexpectedly dirty'
           }
-          & $python -B -c "import pytest; import PySide6.QtWidgets"
-          if ($LASTEXITCODE -ne 0) { throw 'Qt or pytest unavailable in laboratory Python; GUI tests cannot be claimed' }
+          # Reuse the user's installed analyser Python when Qt+pytest exist;
+          # otherwise install TEST-ONLY packages to the isolated scratch copy.
+          $systemPython = Get-Command python -ErrorAction SilentlyContinue
+          $candidates = @(
+            (Join-Path $localAnalyser '.venv\Scripts\python.exe'),
+            (Join-Path $env:USERPROFILE 'AppData\Local\Programs\Python\Python313\python.exe'),
+            $systemPython.Source, $labPython
+          )
+          $python = $null
+          foreach ($candidate in $candidates) {
+            if (-not $candidate -or -not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+            & $candidate -B -c "import pytest; import PySide6.QtWidgets" 2>$null
+            if ($LASTEXITCODE -eq 0) { $python = $candidate; break }
+          }
+          if (-not $python) {
+            $python = $labPython
+            $deps = Join-Path $target '.review-test-deps'
+            & $python -B -m pip install --disable-pip-version-check --target $deps 'pytest>=8,<10' 'PySide6==6.10.2'
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot install isolated Qt+pytest test dependencies' }
+            $env:PYTHONPATH = "$deps;$target"
+            & $python -B -c "import pytest; import PySide6.QtWidgets"
+            if ($LASTEXITCODE -ne 0) { throw 'Scratch Qt or pytest environment unavailable' }
+          }
           Push-Location $target
           try {
             & $python -B -m py_compile bat_analyser/review_guidance.py bat_analyser/scientific_review_panel.py
