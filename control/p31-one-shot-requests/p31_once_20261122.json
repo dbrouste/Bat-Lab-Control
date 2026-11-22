@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "mode": "p31-run-independent-once",
+  "one_shot_request_nonce": "p31-frozen-once-20261122-01",
+  "test_partition": "test",
+  "scientific_auto_merge_authorized": false
+}
