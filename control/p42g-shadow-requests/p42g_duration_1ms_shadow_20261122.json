@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p42g-fixed-1ms-posttrack-shadow-review",
+  "note": "One-shot calibration-only duration 1ms shadow/inspection queue after verified PR #49 tests and merge; no P3 rerun or V4 change."
+}
