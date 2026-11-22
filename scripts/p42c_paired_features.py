@@ -123,6 +123,35 @@ def summarize_feature_rows(rows, expected_positive, expected_negatives):
     return summary
 
 
+def discover_calibration_annotations(annotations_dir: Path, expected_names: set[str]):
+    """Recursively index calibration JSON without consulting manifest membership.
+
+    Dataset builders may preserve subdirectories below calibration/annotations.
+    Only explicit P2 calibration WAV basenames are matched; ambiguity aborts.
+    """
+    annotations_dir = annotations_dir.resolve()
+    require(annotations_dir.is_dir(), "missing calibration annotation folder")
+    records = {}
+    for entry in sorted(annotations_dir.rglob("*")):
+        if not entry.is_file() or entry.suffix.lower() != ".json":
+            continue
+        ann = entry.resolve()
+        require(ann.is_relative_to(annotations_dir), "annotation escaped calibration tree")
+        doc = read_json(ann)
+        require(isinstance(doc.get("files"), dict),
+                "invalid calibration annotation JSON")
+        for wav_name, record in doc["files"].items():
+            require(isinstance(wav_name, str), "invalid annotation WAV key")
+            name = "calibration/wav/" + wav_name
+            if name in expected_names:
+                require(name not in records, "ambiguous P2 calibration annotation")
+                records[name] = record
+    missing = len(expected_names - set(records))
+    require(missing == 0,
+            f"missing {missing} of {len(expected_names)} frozen P2 calibration annotations")
+    return records
+
+
 def compute(args):
     # Import AFTER source SHAs are verified by the workflow and local guards.
     import numpy as np
@@ -153,20 +182,8 @@ def compute(args):
     # split membership or test records. Resolve the 240 existing P2 calibration
     # members exclusively against the calibration/annotations directory.
     expected_names = set(by_wav) | set(neg)
-    annotations_dir = (dataset / "calibration" / "annotations").resolve()
-    require(annotations_dir.is_dir(), "missing calibration annotation folder")
-    annotations = {}
-    for ann in sorted(annotations_dir.glob("*.json")):
-        require(ann.is_file() and ann.resolve().is_relative_to(annotations_dir),
-                "unsafe calibration annotation")
-        doc = read_json(ann)
-        require(isinstance(doc.get("files"), dict), "invalid calibration JSON layout")
-        for wav_name, record in doc["files"].items():
-            name = "calibration/wav/" + str(wav_name)
-            if name in expected_names:
-                require(name not in annotations, "ambiguous calibration annotation membership")
-                annotations[name] = record
-    require(set(annotations) == expected_names, "missing frozen P2 calibration annotation")
+    annotations = discover_calibration_annotations(
+        dataset / "calibration" / "annotations", expected_names)
     rows = []
     errors = Counter()
     for file_idx, name in enumerate(sorted(expected_names), 1):
