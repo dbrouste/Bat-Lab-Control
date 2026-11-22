@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p42d-descriptive-existing-v4-features",
+  "note": "Read immutable P4.2c CSV and report only. No WAV or JSON annotation, P3 test, threshold search or scientific promotion."
+}
