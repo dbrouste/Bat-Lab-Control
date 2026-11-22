@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p42h-pinned-calibration-native-review",
+  "note": "Fresh P4.2h calibration-native review export after PR #51 fixes 9-digit duration rounding while validating exact unrounded replay decisions; P3 permanently locked."
+}
