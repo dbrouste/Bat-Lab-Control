@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p42c-pinned-calibration-v4-features",
+  "note": "Fresh calibration-only P4.2c run after PR #40 nested annotation discovery correction. Not a held-out rerun."
+}
