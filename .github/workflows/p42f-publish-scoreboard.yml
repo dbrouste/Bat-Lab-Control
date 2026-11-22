@@ -1,0 +1,59 @@
+name: Bat Lab - P4.2f publish frozen calibration scorecard (NO WAV/JSON)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p42f-scoreboard-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Publish historical-rule metrics as aggregate-only job logs
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -notmatch '^control/p42f-scoreboard-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Exactly one new P4.2f request required'
+          }
+          $request = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($request.schema_version -ne 1 -or $request.mode -ne 'p42f-readonly-fixed-rule-scoreboard' -or
+              @($request.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'Invalid P4.2f request'
+          }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing runner laboratory Python' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Missing Python' }
+          $data = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
+          $source = Join-Path (Join-Path $data 'lab-scientific-experiments') 'p42e-fixed-screen-45006641819'
+          if (-not (Test-Path -LiteralPath (Join-Path $source 'screen.json') -PathType Leaf)) {
+            throw 'Missing immutable P4.2e calibration aggregate'
+          }
+          & $python -B -m unittest discover -s tests -p test_p42f_publish_scoreboard.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4.2f read-only publication contracts failed' }
+          & $python -B -m scripts.p42f_publish_scoreboard --source $source
+          if ($LASTEXITCODE -ne 0) { throw 'P4.2f scoreboard provenance failed' }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P4.2f — frozen calibration historical-rule scoreboard' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- See job logs P42F_RULE for 10 exact paired aggregate rule results.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- No identities, no audio, no selection or retuning, no independent P3 replay.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
