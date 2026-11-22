@@ -49,6 +49,36 @@ class Contracts(unittest.TestCase):
                 root, {"calibration/wav/one.wav"})
             self.assertEqual(result["calibration/wav/one.wav"]["review_status"], "no_chirp")
 
+    def test_same_basename_in_distinct_sessions_resolves_without_collision(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / "calibration" / "annotations"
+            for session in ("session_A", "session_B"):
+                folder = root / session
+                folder.mkdir(parents=True)
+                (folder / "annotations.json").write_text(
+                    json.dumps({"files": {"recording.wav": {"session": session}}}),
+                    encoding="utf-8")
+            expected = {
+                "calibration/wav/session_A/recording.wav",
+                "calibration/wav/session_B/recording.wav",
+            }
+            actual = discover_calibration_annotations(root, expected)
+            self.assertEqual(set(actual), expected)
+            self.assertEqual(actual["calibration/wav/session_A/recording.wav"]["session"], "session_A")
+            self.assertEqual(actual["calibration/wav/session_B/recording.wav"]["session"], "session_B")
+
+    def test_nested_session_with_original_key_prefix(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / "calibration" / "annotations"
+            folder = root / "session_A"
+            folder.mkdir(parents=True)
+            (folder / "annotations.json").write_text(
+                json.dumps({"files": {"oldfolder/recording.wav": {"review_status": "no_chirp"}}}),
+                encoding="utf-8")
+            expected = {"calibration/wav/session_A/recording.wav"}
+            actual = discover_calibration_annotations(root, expected)
+            self.assertEqual(set(actual), expected)
+
     def test_duplicate_nested_annotation_rejected(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t) / "calibration" / "annotations"
