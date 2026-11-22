@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p42-calibration-negative-risk-only",
+  "note": "One-shot descriptive calibration baseline after synthetic check success and PR #37 merge; independent P3 test remains locked."
+}
