@@ -1,0 +1,95 @@
+name: Bat Lab - P3.0f scientific freeze readiness (test locked)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p30f-readiness-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  freeze-readiness:
+    name: Immutable calibration evidence; do not access held-out test
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Validate P3.0f readiness and retain test lock
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or $added[0] -notmatch '^control/p30f-readiness-requests/[a-z0-9_-]+[.]json$') {
+            throw 'P3.0f requires exactly one newly added readiness request'
+          }
+          $request = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($request.schema_version -ne 1 -or $request.mode -ne 'p30f-freeze-readiness' -or
+              @($request.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'Invalid P3.0f request'
+          }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing lab path' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
+            throw 'Missing pinned lab venv'
+          }
+          $data = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
+          $work = Join-Path $env:RUNNER_TEMP "p30f-pins-$env:GITHUB_RUN_ID"
+          $output = Join-Path $data "lab-scientific-experiments\p30f-readiness-$env:GITHUB_RUN_ID"
+          if ((Test-Path -LiteralPath $work) -or (Test-Path -LiteralPath $output)) {
+            throw 'One-shot run reuse forbidden'
+          }
+          & $python -B -m unittest discover -s tests -p test_p30e_diagnostic_gate.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P3.0e typed diagnostic contracts failed' }
+          & $python -B -m unittest discover -s tests -p test_p30f_freeze_readiness.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P3.0f synthetic freeze guard tests failed' }
+
+          & git clone --quiet --no-tags --branch experiment/p3-independent-evaluator-20261122 'https://github.com/dbrouste/Bat-Chirp-Laboratory.git' $work
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot checkout pinned experimental evaluator' }
+          $p3Sha = '6e2ad6126dfa3a27989ccf15b81732d0e018912f'
+          & git -C $work checkout --quiet --detach $p3Sha
+          if ($LASTEXITCODE -ne 0 -or (& git -C $work rev-parse HEAD).Trim() -ne $p3Sha) {
+            throw 'Pinned P3 evaluator revision drift'
+          }
+          $source = Join-Path $work 'experiments\p31_independent_eval.py'
+          $p30b = Join-Path $data 'lab-scientific-experiments\p30-inventory-44964032037\inventory.json'
+          $p30c = Join-Path $data 'lab-scientific-experiments\p30-matching-44974751398\matching_report.json'
+          $p30d = Join-Path $data 'lab-scientific-experiments\p30-evaluator-44975031160\report.json'
+          $p30e = Join-Path $data 'lab-scientific-experiments\p30e-evaluator-44991743045\report.json'
+          $manifest = Join-Path $data 'dataset-v1\manifest.csv'
+          foreach ($path in @($p30b, $p30c, $p30d, $p30e, $manifest, $source)) {
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+              throw 'Missing immutable calibration/provenance evidence'
+            }
+          }
+          & $python -B -m scripts.p30f_freeze_readiness --manifest $manifest --report $p30e --matching $p30c --previous $p30d --inventory $p30b --evaluator-source $source --pre-freeze-protocol docs/p3/p30e-final-pre-freeze.md --output $output
+          if ($LASTEXITCODE -ne 0) { throw 'P3.0f cannot attest pre-freeze readiness' }
+          $result = Get-Content -Raw -LiteralPath (Join-Path $output 'readiness.json') | ConvertFrom-Json
+          if ($result.status -ne 'pre_freeze_evidence_verified_not_frozen' -or
+              $result.ready_for_scientific_freeze_review -ne $true -or
+              $result.independent_test_authorized -ne $false -or
+              $result.p31_test_execution_approved -ne $false -or
+              $result.heldout_test_wav_json_opened -ne $false) {
+            throw 'Readiness violates independent test hard lock'
+          }
+          Write-Host "P30F_READINESS_OUTPUT: $output"
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P3.0f — scientific pre-freeze evidence reviewed; TEST STILL LOCKED' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- All calibration provenance, code SHA and 493/203 cohort totals verified' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Readiness inventory: $output" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- No FROZEN certificate. No held-out access. No scientific merge.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
