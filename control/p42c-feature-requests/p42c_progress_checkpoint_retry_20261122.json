@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p42c-pinned-calibration-v4-features",
+  "note": "Calibration-only rerun after successful PR #44 fix of undefined manifest progress counter; frozen V4 and P2 pinned, P3 test remains consumed."
+}
