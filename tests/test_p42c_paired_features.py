@@ -78,6 +78,29 @@ class Contracts(unittest.TestCase):
             result = discover_calibration_annotations(root, {"calibration/wav/recording.wav"})
             self.assertEqual(len(result), 1)
 
+
+    def test_nested_p2_wav_path_maps_to_json_basename(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / "calibration" / "annotations"
+            root.mkdir(parents=True)
+            (root / "a.json").write_text(
+                json.dumps({"files": {"recording.wav": {"review_status": "no_chirp"}}}),
+                encoding="utf-8")
+            expected = {"calibration/wav/sessionA/recording.wav"}
+            result = discover_calibration_annotations(root, expected)
+            self.assertEqual(set(result), expected)
+
+    def test_duplicate_p2_basenames_are_ambiguous(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / "calibration" / "annotations"
+            root.mkdir(parents=True)
+            (root / "a.json").write_text(
+                json.dumps({"files": {"recording.wav": {}}}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                discover_calibration_annotations(
+                    root, {"calibration/wav/A/recording.wav",
+                           "calibration/wav/B/recording.wav"})
+
     def test_valid_frozen_calibration_only(self):
         by_wav, neg, tracked = validated_cohorts(*fixture())
         self.assertEqual((len(by_wav), len(neg), tracked), (37, 203, 390))
