@@ -149,35 +149,31 @@ def compute(args):
     positives = read_csv(args.p2 / "positive_trajectory_pairs.csv")
     negatives = read_csv(args.p2 / "negative_tracked_proposals.csv")
     by_wav, neg, expected_positive = validated_cohorts(positives, negatives, p2)
-    # The manifest is parsed ONLY for the 240 explicitly known calibration filenames;
-    # no held-out membership or records are exported or read.
-    manifest = {}
-    with (dataset / "manifest.csv").open(encoding="utf-8-sig", newline="") as handle:
-        for row in csv.DictReader(handle):
-            if row.get("dataset_wav") in by_wav or row.get("dataset_wav") in neg:
-                require(row.get("partition") == "calibration",
-                        "pinned P2 member no longer belongs to calibration")
-                require(row["dataset_wav"] not in manifest, "duplicate manifest member")
-                manifest[row["dataset_wav"]] = row
-    require(len(manifest) == 240, "missing pinned calibration identities")
+    # IMPORTANT: Hash the frozen manifest as opaque bytes only. Never parse
+    # split membership or test records. Resolve the 240 existing P2 calibration
+    # members exclusively against the calibration/annotations directory.
+    expected_names = set(by_wav) | set(neg)
+    annotations_dir = (dataset / "calibration" / "annotations").resolve()
+    require(annotations_dir.is_dir(), "missing calibration annotation folder")
+    annotations = {}
+    for ann in sorted(annotations_dir.glob("*.json")):
+        require(ann.is_file() and ann.resolve().is_relative_to(annotations_dir),
+                "unsafe calibration annotation")
+        doc = read_json(ann)
+        require(isinstance(doc.get("files"), dict), "invalid calibration JSON layout")
+        for wav_name, record in doc["files"].items():
+            name = "calibration/wav/" + str(wav_name)
+            if name in expected_names:
+                require(name not in annotations, "ambiguous calibration annotation membership")
+                annotations[name] = record
+    require(set(annotations) == expected_names, "missing frozen P2 calibration annotation")
     rows = []
     errors = Counter()
-    for file_idx, name in enumerate(sorted(manifest), 1):
-        meta = manifest[name]
+    for file_idx, name in enumerate(sorted(expected_names), 1):
         wav = (dataset / name).resolve()
-        annotation_name = meta["dataset_json"]
-        require(annotation_name.startswith("calibration/annotations/")
-                and ".." not in Path(annotation_name).parts
-                and ":" not in annotation_name and "\\" not in annotation_name,
-                "calibration annotation path invalid")
-        annotation = (dataset / annotation_name).resolve()
-        require(wav.is_relative_to(dataset) and annotation.is_relative_to(dataset)
-                and wav.is_file() and annotation.is_file()
-                and sha256(wav).lower() == meta["wav_sha256"].lower()
-                and sha256(annotation).lower() == meta["json_sha256"].lower(),
-                "calibration source SHA or file drift")
-        record = read_json(annotation)["files"][wav.name]
-        selected = remove_excluded_references({name: record})[0][name]
+        require(wav.is_relative_to(dataset / "calibration" / "wav")
+                and wav.is_file(), "unsafe/missing P2 calibration WAV")
+        selected = remove_excluded_references({name: annotations[name]})[0][name]
         manual = bench._manual_annotations(selected)
         is_negative = name in neg
         require((selected.get("review_status") == "no_chirp" and not manual)
@@ -231,7 +227,7 @@ def compute(args):
                 "cohort": ("reviewed_no_chirp_v4_tracked_proposal" if is_negative
                            else "manual_matched_v4_tracked"),
                 "calibration_wav": name,
-                "session": meta.get("session", ""),
+                "session": "",  # session lookup intentionally unavailable without manifest parsing
                 "chirp_id": chirp_id,
                 "candidate_index": idx,
                 **geom, **{k: spectral.get(k) for k in FIELDS if k.startswith("normal_")},
