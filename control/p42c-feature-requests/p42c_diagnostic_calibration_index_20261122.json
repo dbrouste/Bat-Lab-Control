@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p42c-pinned-calibration-v4-features",
+  "note": "Fresh P4.2c calibration-only run with aggregate-only annotation layout preflight, after PR #41 synthetic success."
+}
