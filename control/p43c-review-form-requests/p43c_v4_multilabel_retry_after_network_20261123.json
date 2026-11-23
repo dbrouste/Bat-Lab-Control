@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p43c-structured-v4-scoring-source-contracts",
+  "note": "Retry the exact P4.3c multiselect quality-scoring PR after GitHub TCP:443 transient outage; test without modifying original decisions, V4, or P3."
+}
