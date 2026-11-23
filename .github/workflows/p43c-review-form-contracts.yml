@@ -109,7 +109,11 @@ jobs:
             }
             if ($qtPython) {
               & $qtPython -B -m unittest discover -s tests -p test_v4_tracking_panel.py -v
-              if ($LASTEXITCODE -ne 0) { throw 'Qt reviewer UI tests failed' }
+              $qtExit = $LASTEXITCODE
+              Write-Output "P43C_QT_PROCESS_EXIT: $qtExit"
+              if ($qtExit -ne 0) {
+                throw "Qt reviewer UI tests returned native process exit code $qtExit despite printed test verdict"
+              }
               'P43C_QT_TESTS: SUCCESS on installed Windows PySide6' | Write-Output
             } else {
               'P43C_QT_TESTS: NOT_RUN (PySide6 not available in probed Python environments)' | Write-Output
