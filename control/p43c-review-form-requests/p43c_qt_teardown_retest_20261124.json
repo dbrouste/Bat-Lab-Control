@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p43c-structured-v4-scoring-source-contracts",
+  "note": "Retest pinned Qt teardown and preserve strict native process exit gate, old human revisions, V4, and locked P3."
+}
