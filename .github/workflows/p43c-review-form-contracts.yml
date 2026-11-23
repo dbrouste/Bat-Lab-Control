@@ -52,12 +52,33 @@ jobs:
             throw 'Unexpected analyser Git origin'
           }
           $expected = '5db2f83efd2dd01b47697c7dd3a289694cef0f49'
-          $target = Join-Path $env:RUNNER_TEMP "p43c-analyser-$env:GITHUB_RUN_ID"
+          # RUN_ATTEMPT prevents a failed attempt's scratch clone from
+          # causing a spurious failure on retry. Never delete source worktrees.
+          $target = Join-Path $env:RUNNER_TEMP "p43c-analyser-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           if (Test-Path -LiteralPath $target) { throw 'No scratch overwrites' }
           & git clone --quiet --no-local --no-checkout $localAnalyser $target
           if ($LASTEXITCODE -ne 0) { throw 'Scratch clone failed' }
-          & git -C $target fetch --quiet --no-tags $remote 'refs/heads/feature/p43c-structured-v4-tracking-review-20261123'
-          if ($LASTEXITCODE -ne 0 -or (& git -C $target rev-parse FETCH_HEAD).Trim() -ne $expected) {
+          # GitHub connectivity can be briefly unavailable on this runner.
+          # Retry only the network fetch, never relax SHA identity validation.
+          $fetched = $false
+          for ($attempt=1; $attempt -le 4; $attempt++) {
+            $oldPreference = $ErrorActionPreference
+            try {
+              $ErrorActionPreference = 'Continue'
+              & git -C $target -c http.connectTimeout=12 fetch --quiet --no-tags $remote 'refs/heads/feature/p43c-structured-v4-tracking-review-20261123' 2>$null
+              $fetchExit = $LASTEXITCODE
+            } finally { $ErrorActionPreference = $oldPreference }
+            if ($fetchExit -eq 0) {
+              $fetched = $true
+              break
+            }
+            if ($attempt -lt 4) {
+              Write-Warning "Remote analyser fetch failed ($attempt/4); retrying network connection"
+              Start-Sleep -Seconds (5 * $attempt)
+            }
+          }
+          if (-not $fetched) { throw 'GitHub unreachable after four source fetch attempts; tests were not executed' }
+          if ((& git -C $target rev-parse FETCH_HEAD).Trim() -ne $expected) {
             throw 'Refusing unexpected review PR revision'
           }
           & git -C $target checkout --quiet --detach $expected
