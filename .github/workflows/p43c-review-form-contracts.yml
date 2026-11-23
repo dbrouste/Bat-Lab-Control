@@ -51,7 +51,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $remote -notmatch 'github[.]com[:/]dbrouste/Bat-Acoustic-Analyser([.]git)?$') {
             throw 'Unexpected analyser Git origin'
           }
-          $expected = '5db2f83efd2dd01b47697c7dd3a289694cef0f49'
+          $expected = '62a9857faf64a7d53829237f4fb1e9f69effeef1'
           # RUN_ATTEMPT prevents a failed attempt's scratch clone from
           # causing a spurious failure on retry. Never delete source worktrees.
           $target = Join-Path $env:RUNNER_TEMP "p43c-analyser-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
