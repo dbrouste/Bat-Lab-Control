@@ -1,0 +1,33 @@
+name: Bat Lab - P4.3d V4 review summary synthetic contracts
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/p43d_v4_review_report.py'
+      - 'tests/test_p43d_v4_review_report.py'
+      - '.github/workflows/p43d-v4-review-report-contracts.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run P4.3d pure review audit contracts using synthetic cases
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing runner Python location' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          & $python -B -m unittest discover -s tests -p test_p43d_v4_review_report.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4.3d metadata/revision/issue math contracts failed' }
