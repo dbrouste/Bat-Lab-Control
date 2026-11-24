@@ -1,0 +1,35 @@
+name: Bat Lab - autonomy timeout recovery contracts
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/run-autonomous.py'
+      - 'tests/test_autonomy_timeout_recovery.py'
+      - '.github/workflows/autonomy-timeout-recovery-contracts.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify bounded read-only timeout retries and remaining-cycle scope
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing laboratory Python' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          & $python -B -m unittest discover -s tests -p test_autonomy_timeout_recovery.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Timeout recovery contracts failed' }
+          & $python -B -m unittest discover -s tests -p test_autonomy_controller.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Autonomy guardrails regression' }

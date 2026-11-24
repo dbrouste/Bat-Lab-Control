@@ -1,0 +1,67 @@
+name: Bat Lab - recover 2 remaining autonomous maintenance cycles
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/autonomy-resume-two-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  recover:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify one-time resume identity and policy
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or
+              $added[0] -notmatch '^control/autonomy-resume-two-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Exactly one new continuation request is required'
+          }
+          $req = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($req.schema_version -ne 1 -or
+              $req.mode -ne 'resume-exact-two-cycles-after-45324523730' -or
+              @($req.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'Invalid or unapproved continuation identity'
+          }
+          $policy = Get-Content -Raw -LiteralPath 'control/autonomy-policy.json' | ConvertFrom-Json
+          if ($policy.enabled -ne $true -or $policy.max_cycles -ne 5 -or
+              $policy.max_retries -ne 2) { throw 'Autonomy policy changed' }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing runner lab Python path' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Lab Python unavailable' }
+          & $python -B -m unittest discover -s tests -p test_autonomy_timeout_recovery.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Timeout retry contract failed' }
+          & $python -B -m unittest discover -s tests -p test_autonomy_controller.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Original autonomy policy contract failed' }
+      - name: Continue only the two missing cycles with unchanged guardrails
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          BATLAB_PUSH_TOKEN: ${{ secrets.BATLAB_PUSH_TOKEN }}
+          BATLAB_RESUME_TWO: '45324523730:3'
+          BATLAB_BATCH: resume-2
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          & $python -B .\scripts\run-autonomous.py
+          if ($LASTEXITCODE -ne 0) { throw 'Bounded two-cycle autonomy continuation stopped; see scoped report' }
