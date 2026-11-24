@@ -1,0 +1,121 @@
+name: Bat Lab - geographic WAV queue root safety checks
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/geographic-root-test-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify geographic selection PR pinned SHA in isolated checkout
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or
+              $added[0] -notmatch '^control/geographic-root-test-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Exactly one geographic queue test request required'
+          }
+          $request = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($request.schema_version -ne 1 -or
+              $request.mode -ne 'geographic-selection-root-guard-contracts' -or
+              @($request.PSObject.Properties.Name | Where-Object {
+                $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'Unrecognized geographic test request'
+          }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing lab Python variable' }
+          $labPython = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $labPython -PathType Leaf)) { throw 'Missing lab Python' }
+          $localAnalyser = Join-Path (Split-Path -Parent $env:BATLAB_REPO_PATH) 'Bat-Acoustic-Analyser'
+          if (-not (Test-Path -LiteralPath (Join-Path $localAnalyser '.git'))) { throw 'Missing local analyser Git metadata' }
+          $remote = (& git -C $localAnalyser remote get-url origin).Trim()
+          if ($LASTEXITCODE -ne 0 -or $remote -notmatch 'github[.]com[:/]dbrouste/Bat-Acoustic-Analyser([.]git)?$') {
+            throw 'Wrong analyser repository origin'
+          }
+          $sha = 'a6207762eb04d98c06efe3bfdb102445c12940ef'
+          $scratch = Join-Path $env:RUNNER_TEMP "geographic-root-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if (Test-Path -LiteralPath $scratch) { throw 'Existing scratch path; refuse overwrite' }
+          & git clone --quiet --no-local --no-checkout $localAnalyser $scratch
+          if ($LASTEXITCODE -ne 0) { throw 'Scratch clone failed' }
+          $fetched = $false
+          for ($attempt=1; $attempt -le 4; $attempt++) {
+            $previousPreference = $ErrorActionPreference
+            try {
+              $ErrorActionPreference = 'Continue'
+              & git -C $scratch fetch --quiet --no-tags $remote 'refs/heads/fix/geographic-selection-root-validation-20261124' 2>$null
+              $fetchExit = $LASTEXITCODE
+            } finally { $ErrorActionPreference = $previousPreference }
+            if ($fetchExit -eq 0) { $fetched = $true; break }
+            if ($attempt -lt 4) { Start-Sleep -Seconds (5 * $attempt) }
+          }
+          if (-not $fetched -or (& git -C $scratch rev-parse FETCH_HEAD).Trim() -ne $sha) {
+            throw 'Unable to pin exact geographic PR source SHA'
+          }
+          & git -C $scratch checkout --quiet --detach $sha
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot check out pinned geographic fix' }
+          Push-Location $scratch
+          try {
+            & $labPython -B -m py_compile bat_analyser/geographic_selection.py bat_analyser/recording_map.py bat_analyser/window.py tests/test_geographic_queue_roots.py tests/test_geographic_selection.py
+            if ($LASTEXITCODE -ne 0) { throw 'Geographic UI code syntax failed' }
+            & $labPython -B -m unittest discover -s tests -p test_geographic_queue_roots.py -v
+            if ($LASTEXITCODE -ne 0) { throw '10 geographic root security contracts failed' }
+            $qtPython = $null
+            $systemPython = Get-Command python -ErrorAction SilentlyContinue
+            $candidates = @(
+              (Join-Path $localAnalyser '.venv\Scripts\python.exe'),
+              (Join-Path $env:USERPROFILE 'AppData\Local\Programs\Python\Python313\python.exe'),
+              (Join-Path $env:USERPROFILE 'AppData\Local\Programs\Python\Python312\python.exe'),
+              $systemPython.Source
+            )
+            foreach ($candidate in $candidates) {
+              if (-not $candidate -or -not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+              $oldPreference = $ErrorActionPreference
+              try {
+                $ErrorActionPreference = 'Continue'
+                & $candidate -B -c "import PySide6.QtWidgets; import PySide6.QtCore" 2>$null
+                $qtExit = $LASTEXITCODE
+              } finally { $ErrorActionPreference = $oldPreference }
+              if ($qtExit -eq 0) { $qtPython = $candidate; break }
+            }
+            if ($qtPython) {
+              & $qtPython -B -m unittest discover -s tests -p test_geographic_selection.py -v
+              $qtTestExit = $LASTEXITCODE
+              Write-Output "GEOGRAPHIC_QT_TEST_EXIT: $qtTestExit"
+              if ($qtTestExit -ne 0) { throw 'Existing GUANO/Qt geographic tests failed' }
+              Write-Output 'GEOGRAPHIC_QT_TESTS: SUCCESS'
+            } else {
+              Write-Output 'GEOGRAPHIC_QT_TESTS: NOT_RUN (no installed PySide6-capable Python)'
+            }
+          } finally { Pop-Location }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### Geographic selection: saved root safety checks' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Pinned analyser PR #22: $sha" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- Pure tests and UI source compilation passed in an independent scratch checkout.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            if ($qtPython) {
+              '- GUANO scanner and rectangle selection Qt test suite passed.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            } else {
+              '- GUI/Qt tests not run: Windows acceptance review is still required.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            }
+            '- No source WAV/JSON, V4, manual reviews or reserved P3 touched.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
