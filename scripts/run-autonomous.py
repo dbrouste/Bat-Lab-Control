@@ -269,7 +269,17 @@ def plan_with_retry(repo: Path, prompt: str, cycle_dir: Path,
     errors: list[str] = []
     for attempt in range(MAX_PLANNER_ATTEMPTS):
         output = cycle_dir / f"plan-{attempt}.json"
-        response = codex(repo, prompt, output, "read-only", 240)
+        try:
+            response = codex(repo, prompt, output, "read-only", 240)
+        except subprocess.TimeoutExpired:
+            # Planner runs in READ-ONLY mode and cannot publish. Retry only
+            # its transient timeout; no schema relaxation, patch approval,
+            # or change to an existing working tree is permitted.
+            record.setdefault("planner_timeout_attempts", []).append(attempt + 1)
+            print(f"AUTONOMY_PLANNER_TIMEOUT_{attempt + 1}: read-only Codex exceeded 240s", flush=True)
+            if attempt == MAX_PLANNER_ATTEMPTS - 1:
+                raise
+            continue
         try:
             plan = parse_plan(response)
         except ValueError as error:
@@ -459,6 +469,13 @@ def run() -> int:
         if resume != "44815813468:12" or validated_batch() != "resume-3":
             raise ValueError("Unrecognized or mismatched campaign resume request")
         cycles = 3
+    resume_two = os.getenv("BATLAB_RESUME_TWO", "")
+    if resume_two:
+        if resume or resume_two != "45324523730:3" or validated_batch() != "resume-2":
+            raise ValueError("Unrecognized or mismatched two-cycle continuation")
+        # The original 5-cycle campaign already merged 3 verified PRs.
+        # This continuation is strictly limited to the remaining TWO.
+        cycles = 2
     if type(cycles) is not int or not 1 <= cycles <= MAX_CYCLES:
         raise ValueError("max_cycles exceeds hard limit")
     if type(retries) is not int or not 0 <= retries <= MAX_RETRIES:
@@ -483,6 +500,20 @@ def run() -> int:
               "status": "running", "attempts": []}
     deadline = time.monotonic() + MAX_MINUTES * 60
     completed = []
+    if resume_two:
+        # Prevent the planner from proposing any of the 3 previously
+        # merged maintenance fixes a second time.
+        for number in (47, 48, 49):
+            pr = api(token, "GET", f"/pulls/{number}")
+            if not (pr.get("merged") is True and pr.get("base", {}).get("ref") == TARGET_BRANCH):
+                raise RuntimeError("Original 3-cycle campaign has not merged as expected")
+        completed = [
+            "Reject UNIQUE(threshold, region) on threshold_results in laboratory/local_campaign.py connect_db",
+            "Reject UNIQUE(scenario, region) on threshold_results in laboratory/local_campaign.py connect_db",
+            "Reject UNIQUE(threshold) on threshold_results in laboratory/local_campaign.py connect_db",
+        ]
+        report["resumed_from"] = "45324523730"
+        report["previously_merged_cycles"] = 3
     rejected_goals: list[str] = []
     try:
         for index in range(1, cycles + 1):
