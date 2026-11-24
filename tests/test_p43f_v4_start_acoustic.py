@@ -30,8 +30,9 @@ def waveform(freq=80000, level=0.8, duration_s=0.025):
 
 
 def test_pair(manual_f, auto_f):
-    m = _chirp(5, "manual", [(4,manual_f),(8,manual_f)])
-    a = _chirp(15, "automatic", [(4,auto_f),(8,auto_f)])
+    # Audio waveform frequency is Hz; GUI annotation coordinate is kHz.
+    m = _chirp(5, "manual", [(4,manual_f/1000),(8,manual_f/1000)])
+    a = _chirp(15, "automatic", [(4,auto_f/1000),(8,auto_f/1000)])
     return m,a
 
 
