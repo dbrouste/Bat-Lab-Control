@@ -1,0 +1,98 @@
+name: Bat Lab - P4.3i-j automatic diagnostic chain
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p43i-j-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  diagnostic-chain:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify request, run P4.3i then P4.3j sequentially
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or
+              $added[0] -notmatch '^control/p43i-j-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Exactly one P4.3i-j command request is required'
+          }
+          $request = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($request.schema_version -ne 1 -or
+              $request.mode -ne 'p43i-j-readonly-automatic' -or
+              @($request.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'P4.3i-j command schema invalid'
+          }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Runner lab path not configured' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Runner Python unavailable' }
+          & $python -B -m unittest discover -s tests -p test_p43i_j_automatic.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4.3i-j scientific safety contracts failed' }
+          $root = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data\lab-scientific-experiments'
+          $project = Join-Path $root 'p43b-positive-paired-review-45084468299'
+          $h = Join-Path $root 'p43h-regional-crest-45386690538'
+          if (-not (Test-Path -LiteralPath (Join-Path $h 'summary.json') -PathType Leaf)) {
+            throw 'Successful frozen P4.3h report unavailable; refusing downstream P4.3j'
+          }
+          $i = Join-Path $root "p43i-v4-continuity-$env:GITHUB_RUN_ID"
+          $j = Join-Path $root "p43j-cross-evidence-$env:GITHUB_RUN_ID"
+          if ((Test-Path -LiteralPath $i) -or (Test-Path -LiteralPath $j)) {
+            throw 'Refusing to overwrite scientific results'
+          }
+          & $python -B -m scripts.p43i_v4_continuity --project $project --output $i
+          if ($LASTEXITCODE -ne 0) { throw 'P4.3i continuity audit failed, P4.3j not started' }
+          $ri = Get-Content -Raw -LiteralPath (Join-Path $i 'summary.json') | ConvertFrom-Json
+          $sum = 0
+          foreach ($p in $ri.interpretations_among_flagged.PSObject.Properties) { $sum += [int]$p.Value }
+          if ($ri.status -ne 'p43i_continuity_descriptive_only' -or
+              $ri.review_cases -ne 20 -or
+              $ri.source_calibration_wavs -ne 5 -or
+              $ri.human_start_flags -ne 12 -or $sum -ne 12 -or
+              $ri.method.no_parameter_selection -ne $true -or
+              $ri.v4_modified -ne $false -or $ri.p3_opened -ne $false -or
+              $ri.review_modified -ne $false -or
+              $ri.scientific_merge_authorized -ne $false) {
+            throw 'P4.3i scientific gate failed, P4.3j not started'
+          }
+          & $python -B -m scripts.p43j_evidence_synthesis --h $h --i $i --output $j
+          if ($LASTEXITCODE -ne 0) { throw 'P4.3j cross-diagnostic synthesis failed' }
+          $rj = Get-Content -Raw -LiteralPath (Join-Path $j 'summary.json') | ConvertFrom-Json
+          $total = 0
+          foreach ($p in $rj.paired_patterns) { $total += [int]$p.count }
+          if ($rj.status -ne 'p43j_descriptive_synthesis_no_detector_selection' -or
+              $rj.review_cases -ne 20 -or $rj.human_start_flags -ne 12 -or
+              $total -ne 12 -or $rj.safe_to_auto_promote_detector -ne $false -or
+              $rj.p3_opened -ne $false) { throw 'P4.3j scientific gate failed' }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P4.3i-j — Automatic diagnostic chain complete' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            'P4.3i — Fixed-window 512-pt Hann local contrast / consecutive support; 20 pairs, 12 start-frequency problems.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            foreach ($p in $ri.interpretations_among_flagged.PSObject.Properties) {
+              "- $($p.Name): $($p.Value)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            }
+            'P4.3j — Joined prior P4.3h and current P4.3i on frozen case IDs and review hash.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            foreach ($p in $rj.paired_patterns) {
+              "- $($p.p43h_pattern) / $($p.p43i_support): $($p.count)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            }
+            "- Local audit: $i ; synthesis: $j" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- Descriptive evidence ONLY; detector unchanged, no independent P3, no autonomous promotion.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
