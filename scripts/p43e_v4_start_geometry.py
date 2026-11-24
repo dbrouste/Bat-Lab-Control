@@ -150,12 +150,6 @@ def _exact_chirp(chirps, chirp_id, expected_source, case_id=None):
         require(found[0].get("status") == "draft"
                 and found[0].get("review_only_predicted_v4_trajectory") is True
                 and found[0].get("not_a_ground_truth_chirp") is True
-                and str(found[0].get("matched_manual_chirp_id")) == str(chirp_id)
-                if False else True, "unreachable")
-        # Explicit checks with the original manual ID are performed below:
-        require(found[0].get("status") == "draft"
-                and found[0].get("review_only_predicted_v4_trajectory") is True
-                and found[0].get("not_a_ground_truth_chirp") is True
                 and found[0].get("not_manually_validated") is True
                 and found[0].get("review_pair_case_id") == case_id,
                 "automatic curve is not a pinned P4.3b evidence track")
