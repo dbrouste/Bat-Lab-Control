@@ -41,6 +41,12 @@ def _populate_geometry_fixture(temp, scored=20):
     root = build_fixture(temp, scored=scored)
     workspace = root/"analyser_workspace"
     cases = json.loads((root/"review_cases.json").read_text(encoding="utf-8"))
+    for case in cases:
+        # Real P4.3b cases contain the exact pinned V4 candidate ordinal.
+        case["original_v4_candidate_index"] = 1
+        (root/"cases"/f'{case["case_id"]}.json').write_text(
+            json.dumps(case), encoding="utf-8")
+    (root/"review_cases.json").write_text(json.dumps(cases), encoding="utf-8")
     by_wav = {}
     for case in cases:
         by_wav.setdefault(case["workspace_wav"], []).append(case)
@@ -73,6 +79,10 @@ def _populate_geometry_fixture(temp, scored=20):
     provenance_path = root/"review_manifest.json"
     provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
     provenance["files"]["analyser_workspace/manifest.csv"] = sha256(manifest_path)
+    provenance["files"]["review_cases.json"] = sha256(root/"review_cases.json")
+    for case in cases:
+        rel = f'cases/{case["case_id"]}.json'
+        provenance["files"][rel] = sha256(root/rel)
     provenance_path.write_text(json.dumps(provenance), encoding="utf-8")
     return root, by_wav, manifest
 
@@ -123,7 +133,7 @@ class InterpolatedGeometryContracts(unittest.TestCase):
         self.assertIsNone(res["start_v4_to_manual_frequency_ratio"])
         self.assertEqual(res["v4_start_minus_manual_start_ms"], 2)
         self.assertEqual(res["manual_duration_covered_fraction"], 0.5)
-        self.assertEqual(res["middle_sample_count"], 2)
+        self.assertEqual(res["middle_sample_count"], 8)
 
     def test_nonoverlapping_pair_retains_signed_temporal_lag(self):
         result = track_geometry(
@@ -156,10 +166,10 @@ class InterpolatedGeometryContracts(unittest.TestCase):
             self.assertEqual(report["source_calibration_wavs"], 5)
             self.assertEqual(len(case_rows), 20)
             self.assertEqual(report["v4_status_counts"],
-                             {"correct": 13, "issues": 7})
-            self.assertEqual(report["geometry"]["flagged_frequency_start_cases"], 7)
+                             {"correct": 7, "issues": 6, "undetermined": 7})
+            self.assertEqual(report["geometry"]["flagged_frequency_start_cases"], 6)
             self.assertEqual(report["geometry"]
-                             ["flagged_start_localized_offset_compatible"], 7)
+                             ["flagged_start_localized_offset_compatible"], 6)
             self.assertEqual(sum(r["case_count"] for r in
                                  report["anonymized_wav_clusters"]),20)
             self.assertFalse(report["p3_independent_test_opened"])
@@ -183,7 +193,7 @@ class InterpolatedGeometryContracts(unittest.TestCase):
             live_json.write_text('{"files":{}}',encoding="utf-8")
             report, cases = build_report(root)
             self.assertEqual(len(cases),20)
-            self.assertEqual(report["v4_status_counts"]["issues"],7)
+            self.assertEqual(report["v4_status_counts"]["issues"],6)
 
     def test_wrong_calibration_pair_id_refused(self):
         with tempfile.TemporaryDirectory() as temp:
