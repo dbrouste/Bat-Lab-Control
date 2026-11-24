@@ -1,0 +1,317 @@
+"""P4 autonomous bounded R&D cycle on a dedicated Windows runner.
+
+Each invocation attempts ONE predeclared scientific *diagnostic* task. It never
+edits the detector, benchmark scorer, corpus or P3. Any failure halts the
+queue via an open private GitHub issue (P4_AUTONOMY_BLOCKED).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+import urllib.error
+from pathlib import Path
+
+OWNER_REPO = "dbrouste/Bat-Lab-Control"
+STOP_TITLE = "P4_AUTONOMY_BLOCKED — intervention humaine"
+TASKS = (
+    {
+        "id": "p43k",
+        "script": "scripts/p43k_ridge_orientation.py",
+        "test": "tests/test_p43k_ridge_orientation.py",
+        "goal": (
+            "P4.3k: add a read-only diagnostic for local ridge orientation/curvature "
+            "support of the 20 frozen manual/V4 paired trajectories in five calibration "
+            "WAV copies. Use existing p43f and p43i helpers. Compare observed STFT "
+            "ridge orientation over time, not just brightness. Keep missing samples "
+            "unknown. Provide --project and --output, produce summary.json and a per-case "
+            "CSV. Summary status p43k_orientation_descriptive_only; exact 20 cases, "
+            "5 WAV, 12 human freq_start flags, p3_opened=false, v4_modified=false, "
+            "review_modified=false, scientific_merge_authorized=false. Fixed parameters, "
+            "synthetic tests including a harmonic and an echo."
+        ),
+    },
+    {
+        "id": "p43l",
+        "script": "scripts/p43l_synthetic_decoys.py",
+        "test": "tests/test_p43l_synthetic_decoys.py",
+        "goal": (
+            "P4.3l: build a self-contained synthetic-only scientific stress suite "
+            "for chirp-ridge choice under harmonics, delayed echoes, multiple crossing "
+            "chirps and narrowband interference. Use fixed seeds and predeclared "
+            "parameters, vary one feature at a time. Do not import or modify the "
+            "production detector, do not read real WAV, P3, or original annotations. "
+            "Provide --output, generate summary.json and CSV with reproducible "
+            "per-case results. Summary status p43l_synthetic_decoys_descriptive_only, "
+            "p3_opened=false, v4_modified=false, scientific_merge_authorized=false. "
+            "Include synthetic tests proving traceability and fail-closed behavior. "
+            "Never claim this tests the actual V4 detector."
+        ),
+    },
+)
+
+
+def run_cmd(args, cwd=None, env=None, timeout=300, stdin=None):
+    p = subprocess.run(args, cwd=cwd, env=env, input=stdin, text=True,
+                       encoding="utf-8", errors="replace", capture_output=True,
+                       timeout=timeout)
+    if p.returncode:
+        raise RuntimeError(f"{args[0]} failed ({p.returncode}): "
+                           f"{p.stdout[-1200:]} {p.stderr[-1200:]}")
+    return p.stdout.strip()
+
+
+def git(repo, *args, env=None):
+    return run_cmd(["git", "-C", str(repo), *args], env=env, timeout=120)
+
+
+def request(method, endpoint, payload=None):
+    token = os.environ["GH_P4_CONTROL_TOKEN"]
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    url = "https://api.github.com/repos/" + OWNER_REPO + endpoint
+    req = urllib.request.Request(url, data=data, method=method, headers={
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "batlab-p4-bounded-autonomy",
+        "Content-Type": "application/json",
+    })
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read())
+
+
+def already_blocked():
+    issues = request("GET", "/issues?state=open&per_page=100")
+    return next((x for x in issues if x.get("title") == STOP_TITLE), None)
+
+
+def block(reason):
+    existing = already_blocked()
+    if existing:
+        print("P4_AUTONOMY_PAUSED:", existing["html_url"], flush=True)
+        return
+    cleaned = str(reason).replace(os.environ.get("GH_P4_CONTROL_TOKEN", ""), "<redacted>")
+    body = ("Automated P4 development was paused safely. No further scheduled "
+            "development will start while this issue remains open.\n\n"
+            "**Reason:** " + cleaned[-1700:] + "\n\n"
+            "Please review the last P4 runner job and close this issue to "
+            "resume only after resolving the blocker. "
+            "P3 and baseline V4 are never touched by this controller.")
+    issue = request("POST", "/issues", {"title": STOP_TITLE, "body": body})
+    print("P4_AUTONOMY_HUMAN_REQUIRED:", issue["html_url"], flush=True)
+
+
+def task_needed(task):
+    try:
+        response = request("GET", "/contents/" + task["script"] + "?ref=main")
+        return False if response.get("type") == "file" else True
+    except urllib.error.HTTPError as err:
+        if err.code == 404:
+            return True
+        raise
+
+
+def codex_env():
+    # NEVER give GitHub publishing permissions or dataset paths to Codex/pytest.
+    blocked = ("GH_", "GITHUB_", "BATLAB_", "AWS_", "AZURE_", "GOOGLE_")
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(blocked)
+           and not k.upper().endswith(("_TOKEN", "_SECRET", "_PASSWORD", "_API_KEY"))}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
+
+
+def invoke_codex(repo, prompt, out, *, sandbox="workspace-write", timeout=900):
+    cli = shutil.which("codex")
+    if not cli:
+        raise RuntimeError("Codex CLI not on Windows runner PATH")
+    run_cmd([cli, "exec", "--sandbox", sandbox,
+             "--output-last-message", str(out), "-"],
+            cwd=repo, env=codex_env(), stdin=prompt, timeout=timeout)
+    return out.read_text(encoding="utf-8-sig").strip()
+
+
+def assert_only_expected_new_files(repo, task, initial_head):
+    if git(repo, "rev-parse", "HEAD") != initial_head:
+        raise ValueError("Codex moved HEAD; abort")
+    raw = git(repo, "status", "--porcelain=v1", "--untracked-files=all")
+    expected = {task["script"], task["test"]}
+    observed = set()
+    for line in raw.splitlines():
+        if not line.startswith("?? "):
+            raise ValueError("Codex changed a tracked or protected file: " + line[:180])
+        observed.add(line[3:].replace("\\", "/"))
+    if observed != expected:
+        raise ValueError(f"Expected only {sorted(expected)}, got {sorted(observed)}")
+    total = 0
+    for path in expected:
+        item = repo / path
+        if not item.is_file() or item.is_symlink():
+            raise ValueError("Unexpected generated file type")
+        data = item.read_bytes()
+        if b"\0" in data:
+            raise ValueError("Binary generated file")
+        total += len(data)
+    if total > 45000:
+        raise ValueError("Generated patch exceeds 45 kB safety limit")
+
+
+def tests(repo, python, task, out_dir):
+    run_cmd([str(python), "-B", "-m", "unittest", "discover",
+             "-s", "tests", "-p", Path(task["test"]).name, "-v"],
+            cwd=repo, env=codex_env(), timeout=180)
+    # Existing scientific contract regressions must continue passing.
+    for pattern in ("test_p43f_v4_start_acoustic.py",
+                    "test_p43g_v4_window_sensitivity.py",
+                    "test_p43h_v4_regional_crest.py",
+                    "test_p43i_j_automatic.py"):
+        run_cmd([str(python), "-B", "-m", "unittest", "discover",
+                 "-s", "tests", "-p", pattern, "-v"],
+                cwd=repo, env=codex_env(), timeout=180)
+    output = out_dir / "diagnostic"
+    if task["id"] == "p43k":
+        lab = Path(os.environ["BATLAB_REPO_PATH"])
+        project = lab.parent.parent / "Python-data" / "lab-scientific-experiments" / "p43b-positive-paired-review-45084468299"
+        require = project / "human_decisions.csv"
+        if not require.is_file():
+            raise RuntimeError("Frozen P4.3b review input unavailable on runner")
+        cmd = [str(python), "-B", "-m",
+               "scripts.p43k_ridge_orientation",
+               "--project", str(project), "--output", str(output)]
+    else:
+        cmd = [str(python), "-B", "-m",
+               "scripts.p43l_synthetic_decoys", "--output", str(output)]
+    run_cmd(cmd, cwd=repo, env=codex_env(), timeout=180)
+    report = json.loads((output / "summary.json").read_text(encoding="utf-8"))
+    if report.get("status") != {
+        "p43k": "p43k_orientation_descriptive_only",
+        "p43l": "p43l_synthetic_decoys_descriptive_only"}[task["id"]]:
+        raise ValueError("Diagnostic status does not match declared research task")
+    if any(report.get(k) is not False for k in
+           ("p3_opened", "v4_modified", "scientific_merge_authorized")):
+        raise ValueError("Protected science contract missing or violated")
+    if task["id"] == "p43k" and (
+            report.get("review_cases") != 20
+            or report.get("source_calibration_wavs") != 5
+            or report.get("human_start_flags") != 12
+            or report.get("review_modified") is not False):
+        raise ValueError("Frozen case/sample identity contract violated")
+    return report
+
+
+def push_and_merge(repo, task, base):
+    # Publishing creds are only used after both testing and independent review.
+    token = os.environ["GH_P4_CONTROL_TOKEN"]
+    branch = f"autonomy/p4-{task['id']}-{os.environ['GITHUB_RUN_ID']}"
+    git(repo, "add", "--", task["script"], task["test"])
+    git(repo, "diff", "--cached", "--check")
+    git(repo, "-c", "user.name=batlab-p4-autonomy",
+        "-c", "user.email=batlab-p4-autonomy@users.noreply.github.com",
+        "commit", "-m", f"research({task['id']}): guarded descriptive diagnostics")
+    head = git(repo, "rev-parse", "HEAD")
+    with tempfile.TemporaryDirectory(prefix="p4-auth-") as tmp:
+        helper = Path(tmp) / "askpass.cmd"
+        helper.write_text('@echo off\r\necho %1 | findstr /I "Username" >nul\r\n'
+                          'if not errorlevel 1 (echo x-access-token& exit /b 0)\r\n'
+                          'echo %GH_P4_CONTROL_TOKEN%\r\n', encoding="ascii")
+        env = os.environ.copy()
+        env["GIT_ASKPASS"] = str(helper)
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        git(repo, "-c", "credential.helper=", "push",
+            "origin", "HEAD:refs/heads/" + branch, env=env)
+    pr = request("POST", "/pulls", {
+        "title": f"[P4] {task['id']} frozen descriptive evidence",
+        "body": ("Autonomous restricted diagnostic. Exact two-new-files gate, "
+                 "synthetic tests, regression tests, real frozen-input guard "
+                 "where applicable, independent read-only Codex review. "
+                 "No production detector, no P3, no promotion of scientific thresholds."),
+        "head": branch, "base": "main"})
+    latest = request("GET", "/branches/main")["commit"]["sha"]
+    if latest != base or pr["head"]["sha"] != head:
+        raise RuntimeError("Main advanced or PR SHA mismatch; PR left open for inspection")
+    merged = request("PUT", f"/pulls/{pr['number']}/merge", {
+        "merge_method": "squash", "sha": head})
+    if not merged.get("merged"):
+        raise RuntimeError("P4 PR failed to merge; manual review required")
+    return pr["html_url"]
+
+
+def run():
+    existing = already_blocked()
+    if existing:
+        print("P4_AUTONOMY_PAUSED:", existing["html_url"])
+        return
+    task = next((x for x in TASKS if task_needed(x)), None)
+    if task is None:
+        block("P4.3k and P4.3l descriptive research are complete. "
+              "A human scientific decision is required before a V4 detector variant "
+              "or independent benchmark. No further safe preapproved tasks.")
+        return
+    root = Path(__file__).resolve().parents[1]
+    py = Path(os.environ["BATLAB_REPO_PATH"]) / ".venv" / "Scripts" / "python.exe"
+    if not py.is_file():
+        raise RuntimeError("Runner laboratory Python not installed")
+    with tempfile.TemporaryDirectory(prefix="batlab-p4-") as tmp:
+        work = Path(tmp)
+        repo = work / "controller"
+        run_cmd(["git", "clone", "--quiet", "--local", str(root), str(repo)])
+        base = git(repo, "rev-parse", "HEAD")
+        require_clean = git(repo, "status", "--porcelain")
+        if require_clean:
+            raise RuntimeError("Local source checkout was not clean")
+        # Clone --local sometimes replaces origin with a local repo path.
+        git(repo, "remote", "set-url", "origin",
+            "https://github.com/" + OWNER_REPO + ".git")
+        prompt = (
+            "Implement exactly one constrained SCIENTIFIC READ-ONLY research task "
+            "inside this private controller source clone. You may CREATE only "
+            f"{task['script']} and {task['test']}; do not edit anything else. "
+            "Do not access files outside this source checkout, do not run git/network, "
+            "do not install packages, never alter P3 or V4. Do not forge summary "
+            "fields: validate sample membership/hashes through existing helpers. "
+            "The work must be a genuine diagnostic, not stub data or placeholders. "
+            "Respect fixed seeds and expose important limits. "
+            "TASK: " + task["goal"])
+        invoke_codex(repo, prompt, work / "dev.txt", timeout=900)
+        assert_only_expected_new_files(repo, task, base)
+        tests(repo, py, task, work)
+        before = [(repo / f).read_bytes() for f in (task["script"], task["test"])]
+        review = invoke_codex(
+            repo,
+            "Independently inspect the two new untracked files "
+            f"{task['script']} and {task['test']}. "
+            "Reject unverifiable claims, fabricated outputs, disabled checks, "
+            "P3 or baseline detector access, unapproved file writes, accidental "
+            "human-label changes or missing scientific limitations. "
+            "Do not edit files. Return ONLY JSON with keys approved (boolean) "
+            "and reason (specific explanation).",
+            work / "review.json", sandbox="read-only", timeout=360)
+        verdict = json.loads(review)
+        if (set(verdict) != {"approved", "reason"}
+                or verdict["approved"] is not True
+                or not isinstance(verdict["reason"], str)
+                or len(verdict["reason"]) < 25):
+            raise RuntimeError("Independent reviewer rejected or malformed decision")
+        assert_only_expected_new_files(repo, task, base)
+        after = [(repo / f).read_bytes() for f in (task["script"], task["test"])]
+        if before != after:
+            raise RuntimeError("Independent review modified files")
+        url = push_and_merge(repo, task, base)
+        print("P4_AUTONOMY_MERGED:", task["id"], url, flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        run()
+    except Exception as exc:
+        print("P4_AUTONOMY_STOP_REASON:", repr(exc)[:1600], file=sys.stderr)
+        try:
+            block(str(exc))
+        except Exception as issue_error:
+            print("P4_AUTONOMY_CANNOT_CREATE_STOP_ISSUE:", repr(issue_error),
+                  file=sys.stderr)
+        sys.exit(1)
