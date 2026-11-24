@@ -52,6 +52,20 @@ class P4CadenceContracts(unittest.TestCase):
         blocked.assert_called_once()
         self.assertIn("human scientific decision", blocked.call_args.args[0])
 
+    def test_bounded_same_scope_repair_contract(self):
+        import inspect
+        source = inspect.getsource(p4.run)
+        self.assertIn("for attempt in range(3)", source)
+        self.assertIn("P4_AUTONOMY_TEST_REPAIR", source)
+        self.assertIn("assert_only_expected_new_files(repo, task, base)", source)
+        self.assertIn("P4.3b frozen calibration project is OUTSIDE", source)
+
+    def test_real_calibration_project_not_confined_to_source_checkout(self):
+        import inspect
+        source = inspect.getsource(p4.run)
+        self.assertIn("calibration --project path OUTSIDE", source)
+        self.assertIn("validate the project", source)
+
     def test_scientific_report_gate_rejects_missing_fields(self):
         self.assertIn("p43k", p4.TASKS[0]["id"])
         self.assertIn("p43l", p4.TASKS[1]["id"])
