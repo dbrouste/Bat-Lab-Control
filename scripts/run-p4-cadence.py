@@ -172,6 +172,7 @@ def tests(repo, python, task, out_dir):
         run_cmd([str(python), "-B", "-m", "unittest", "discover",
                  "-s", "tests", "-p", pattern, "-v"],
                 cwd=repo, env=codex_env(), timeout=180)
+    out_dir.mkdir(parents=True, exist_ok=False)
     output = out_dir / "diagnostic"
     if task["id"] == "p43k":
         lab = Path(os.environ["BATLAB_REPO_PATH"])
@@ -270,15 +271,53 @@ def run():
             "Implement exactly one constrained SCIENTIFIC READ-ONLY research task "
             "inside this private controller source clone. You may CREATE only "
             f"{task['script']} and {task['test']}; do not edit anything else. "
-            "Do not access files outside this source checkout, do not run git/network, "
-            "do not install packages, never alter P3 or V4. Do not forge summary "
+            "During Codex development do not access files outside this source checkout, "
+            "do not run git/network, do not install packages, never alter P3 or V4. "
+            "At runtime the read-only diagnostic MUST accept the frozen P4.3b "
+            "calibration --project path OUTSIDE the source checkout and write "
+            "--output to a NEW external report directory. Validate the project "
+            "through frozen manifest hashes; reject unknown source files and "
+            "unsafe path traversal, but NEVER restrict the approved calibration "
+            "project to be inside the code checkout. Do not forge summary "
             "fields: validate sample membership/hashes through existing helpers. "
             "The work must be a genuine diagnostic, not stub data or placeholders. "
             "Respect fixed seeds and expose important limits. "
             "TASK: " + task["goal"])
         invoke_codex(repo, prompt, work / "dev.txt", timeout=900)
         assert_only_expected_new_files(repo, task, base)
-        tests(repo, py, task, work)
+        # One initial test and at most two *same-scope* repair attempts.
+        # Never auto-repair a security/file-scope violation or reviewer veto.
+        for attempt in range(3):
+            assert_only_expected_new_files(repo, task, base)
+            try:
+                tests(repo, py, task, work / f"attempt-{attempt}")
+                break
+            except RuntimeError as failure:
+                if attempt == 2:
+                    raise RuntimeError(
+                        "P4 validation still failing after two bounded repairs: "
+                        + str(failure)[-1300:]) from failure
+                diagnosis = str(failure)[-1500:]
+                print("P4_AUTONOMY_TEST_REPAIR:", task["id"],
+                      f"attempt={attempt + 1}", flush=True)
+                repair_prompt = (
+                    "The previous generated diagnostic FAILED verification. "
+                    "Repair only the two already-generated files: "
+                    f"{task['script']} and {task['test']}. "
+                    "Do not change anything else, do not weaken or remove "
+                    "scientific contracts, do not fabricate evidence, do not "
+                    "access P3 or production detector. "
+                    "Synthetic unit tests alone are insufficient: the real "
+                    "P4.3b frozen calibration project is OUTSIDE the source "
+                    "checkout by design and MUST be accepted as --project. "
+                    "Allow --output in a new external reporting directory, "
+                    "validate frozen hashes and prevent path traversal. "
+                    "Fix the actual root cause and keep regression tests. "
+                    "Failure excerpt: " + diagnosis)
+                invoke_codex(repo, repair_prompt,
+                             work / f"repair-{attempt + 1}.txt",
+                             timeout=900)
+                assert_only_expected_new_files(repo, task, base)
         before = [(repo / f).read_bytes() for f in (task["script"], task["test"])]
         review = invoke_codex(
             repo,
