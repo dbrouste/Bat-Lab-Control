@@ -91,7 +91,7 @@ class WindowSensitivityContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root,_=project_with_valid_pcm(temp)
             prior=(root/"human_decisions.csv").read_bytes()
-            summary,rows=analyze(root)
+            summary,rows=analyze(root, expected_flagged_start=6)
             self.assertEqual(summary["review_cases"],20)
             self.assertEqual(summary["human_flagged_start_cases"],6)
             self.assertEqual(len(rows),20)
