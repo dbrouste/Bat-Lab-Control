@@ -70,7 +70,7 @@ jobs:
           if ($env:GITHUB_STEP_SUMMARY) {
             '### P4.3g — STFT window sensitivity on 12 human start-frequency errors' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
             foreach ($window in @('256','512','1024')) {
-              "- Window $window: $(($report.energy_directions_by_fft.$window | ConvertTo-Json -Compress))" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+              "- Window ${window}: $(($report.energy_directions_by_fft.$window | ConvertTo-Json -Compress))" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
             }
             foreach ($p in $report.stability_counts.PSObject.Properties) {
               "- $($p.Name): $($p.Value)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
