@@ -1,0 +1,77 @@
+name: Bat Lab - P4.3d read-only V4 paired review summary
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p43d-v4-review-report-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  summarize:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Aggregate only explicit manual V4 assessments on five calibration WAVs
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or
+              $added[0] -notmatch '^control/p43d-v4-review-report-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Exactly one new P4.3d review report request required'
+          }
+          $req = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($req.schema_version -ne 1 -or $req.mode -ne 'p43d-calibration-v4-paired-summary' -or
+              @($req.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'Unrecognized P4.3d report request'
+          }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing runner Python location' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Missing runner Python' }
+          $root = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data\lab-scientific-experiments'
+          $project = Join-Path $root 'p43b-positive-paired-review-45084468299'
+          $output = Join-Path $root "p43d-v4-review-readout-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $output) { throw 'Refuse to overwrite existing scientific audit' }
+          & $python -B -m unittest discover -s tests -p test_p43d_v4_review_report.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4.3d synthetic tests failed' }
+          & $python -B -m scripts.p43d_v4_review_report --project $project --output $output
+          if ($LASTEXITCODE -ne 0) { throw 'P4.3d read-only paired review reporting failed' }
+          $summary = Get-Content -Raw -LiteralPath (Join-Path $output 'summary.json') | ConvertFrom-Json
+          if ($summary.status -notin @('p43d_paired_v4_review_pending','p43d_paired_v4_review_complete') -or
+              $summary.review_cases -ne 20 -or
+              $summary.source_calibration_wavs -ne 5 -or
+              $summary.v4_scored + $summary.v4_unscored -ne 20 -or
+              $summary.production_v4_changed -ne $false -or
+              $summary.p3_independent_test_reopened -ne $false -or
+              $summary.source_review_modified -ne $false -or
+              $summary.scientific_merge_authorized -ne $false) {
+            throw 'Paired-review report identity, totals or safety gate failed'
+          }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P4.3d — V4 manual defect review (positive calibration controls only)' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- V4 assessments recorded: $($summary.v4_scored)/20 on five calibration WAVs" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Cases not yet scored for V4: $($summary.v4_unscored)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Cases with at least one V4 issue: $($summary.v4_cases_with_any_issue)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            foreach ($p in $summary.v4_issue_counts_nonexclusive.PSObject.Properties) {
+              "- $($p.Name): $($p.Value)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            }
+            "- Detailed reports: $output\summary.json and $output\summary.md" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- Raw human comments/decisions and WAV names stay on the local runner.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- No false-positive/recall inference, no V4 change, no sealed P3 test.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
