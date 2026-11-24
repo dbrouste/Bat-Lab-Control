@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "start-bounded-p4-cadence",
+  "note": "Permissions repaired by operator; resume bounded P4 cycle after issue 79 closure. Maintain P3/V4/annotation protections and stop on new blocker."
+}
