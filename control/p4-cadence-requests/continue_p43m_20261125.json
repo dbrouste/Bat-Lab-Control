@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "start-bounded-p4-cadence",
+  "note": "Resume P4 after completed p43k/l and issue 82; begin next safe preapproved task p43m. P3 and V4 untouched, stop at scientific decision point."
+}
