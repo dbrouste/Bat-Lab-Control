@@ -38,9 +38,10 @@ COLUMNS = (
 )
 
 
-def summarize_stability(records):
+def summarize_stability(records, *, expected_flagged=12):
     marked=[r for r in records if r["is_human_freq_start_error"]]
-    require(len(marked)==12,"12 exact human initial-frequency cases required")
+    require(len(marked)==expected_flagged,
+            "expected exact human initial-frequency case count")
     counts={str(n):Counter() for n in WINDOWS}
     stable=Counter()
     for row in marked:
@@ -73,7 +74,7 @@ def classification_across_windows(directions):
     return "changed_direction_or_inconclusive"
 
 
-def analyze(project):
+def analyze(project, *, expected_flagged_start=12):
     import soundfile as sf
 
     project=Path(project).resolve()
@@ -146,7 +147,7 @@ def analyze(project):
             "same_human_decision_labels":True,
             "no_parameter_selection":True,
         },
-        **summarize_stability(records),
+        **summarize_stability(records,expected_flagged=expected_flagged_start),
         "limitations":[
             "Agreement across three STFT windows increases descriptive robustness but does not prove either curve follows the physical fundamental.",
             "V4/local energy dominance can be due to a different ridge, echo, harmonic, or window-smearing; not a correctness label.",
