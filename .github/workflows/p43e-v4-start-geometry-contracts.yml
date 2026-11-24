@@ -1,0 +1,36 @@
+name: Bat Lab - P4.3e trajectory geometry contract tests
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/p43e_v4_start_geometry.py'
+      - 'tests/test_p43e_v4_start_geometry.py'
+      - '.github/workflows/p43e-v4-start-geometry-contracts.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test signed geometry, missing overlap, pinned review provenance
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing lab path' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          & $python -B -m py_compile scripts/p43e_v4_start_geometry.py tests/test_p43e_v4_start_geometry.py
+          if ($LASTEXITCODE -ne 0) { throw 'P4.3e Python syntax failed' }
+          & $python -B -m unittest discover -s tests -p test_p43e_v4_start_geometry.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4.3e data safety, signed geometry or provenance tests failed' }

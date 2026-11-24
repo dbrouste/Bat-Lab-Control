@@ -1,0 +1,77 @@
+name: Bat Lab - P4.3e V4 start-frequency geometry readout
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p43e-v4-start-geometry-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  diagnostic:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: P4.3e pinned V4/manual geometric diagnosis without detector or P3
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or
+              $added[0] -notmatch '^control/p43e-v4-start-geometry-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Exactly one new P4.3e diagnosis request is required'
+          }
+          $req = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($req.schema_version -ne 1 -or
+              $req.mode -ne 'p43e-readonly-start-geometry' -or
+              @($req.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'Invalid P4.3e read-only diagnosis request'
+          }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing BATLAB_REPO_PATH' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Runner laboratory Python unavailable' }
+          & $python -B -m unittest discover -s tests -p test_p43e_v4_start_geometry.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4.3e synthetic trajectory/read-only guard tests failed' }
+          $root = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data\lab-scientific-experiments'
+          $project = Join-Path $root 'p43b-positive-paired-review-45084468299'
+          $output = Join-Path $root "p43e-v4-start-geometry-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $output) { throw 'Refuse to overwrite any P4.3e report directory' }
+          & $python -B -m scripts.p43e_v4_start_geometry --project $project --output $output
+          if ($LASTEXITCODE -ne 0) { throw 'P4.3e pinned real calibration readout failed' }
+          $report = Get-Content -Raw -LiteralPath (Join-Path $output 'summary.json') | ConvertFrom-Json
+          if ($report.status -ne 'p43e_v4_start_geometry_readonly' -or
+              $report.review_cases -ne 20 -or
+              $report.source_calibration_wavs -ne 5 -or
+              $report.geometry.flagged_frequency_start_cases -ne 12 -or
+              $report.detector_v4_changed -ne $false -or
+              $report.p3_independent_test_opened -ne $false -or
+              $report.source_review_modified -ne $false -or
+              $report.production_merge_authorized -ne $false) {
+            throw 'Frozen calibration identities / human flags / scientific guard mismatch'
+          }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P4.3e — Read-only V4 beginning-frequency diagnosis' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- 20 pinned positive pairs on 5 calibration WAVs; all user decisions remain immutable.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Human start-frequency flags: $($report.geometry.flagged_frequency_start_cases)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Flags with sampled start/middle overlap: $($report.geometry.flagged_start_with_start_and_middle_overlap)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Beginning-localized geometrical offsets: $($report.geometry.flagged_start_localized_offset_compatible)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Candidate 2:1 frequency ratios (NOT confirmed harmonics): $($report.geometry.flagged_start_ratio_compatible_with_2_to_1)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Full per-case artifacts remain local: $output" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- No P3, no baseline V4 modifications, no inference of false-positive or recall rates.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
