@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p43g-readonly-window-sensitivity",
+  "note": "Test whether 11/12 V4-local energy dominance from P4.3f is robust to 256/512/1024 Hann STFT windows on only 5 pinned positive calibration WAVs, no V4/P3 modification."
+}
