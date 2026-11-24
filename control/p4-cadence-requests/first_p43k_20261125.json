@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "start-bounded-p4-cadence",
+  "note": "Enable immediate first scheduled-style iteration. Future cycles triggered by */10 GitHub schedule. Stop by private P4_AUTONOMY_BLOCKED issue."
+}
