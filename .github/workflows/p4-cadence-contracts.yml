@@ -1,0 +1,33 @@
+name: Bat Lab - P4 cadence controller safety contracts
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/run-p4-cadence.py'
+      - 'tests/test_p4_cadence.py'
+      - '.github/workflows/p4-cadence-contracts.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  controller-safety:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: P4 syntax and synthetic controller contracts (no corpus)
+        shell: powershell
+        env:
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python -B -m py_compile .\scripts\run-p4-cadence.py .\tests\test_p4_cadence.py
+          if ($LASTEXITCODE -ne 0) { throw 'P4 syntax verification failed' }
+          & python -B -m unittest discover -s tests -p test_p4_cadence.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4 controller safety contracts failed' }
