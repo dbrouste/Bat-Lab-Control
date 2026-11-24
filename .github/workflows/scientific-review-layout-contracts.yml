@@ -1,0 +1,118 @@
+name: Bat Lab - scientific review expanded case list Qt checks
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/scientific-review-layout-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  review-layout:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify pinned Qt reviewer layout and historical V4 decisions
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+          QT_QPA_PLATFORM: 'offscreen'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or
+              $added[0] -notmatch '^control/scientific-review-layout-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Exactly one new scientific review UI check request required'
+          }
+          $req = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($req.schema_version -ne 1 -or $req.mode -ne 'p43c-expanded-case-list-qt-check' -or
+              @($req.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'Invalid case list layout test request'
+          }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing lab path' }
+          $labPython = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $labPython -PathType Leaf)) { throw 'Missing lab Python' }
+          $localAnalyser = Join-Path (Split-Path -Parent $env:BATLAB_REPO_PATH) 'Bat-Acoustic-Analyser'
+          if (-not (Test-Path -LiteralPath (Join-Path $localAnalyser '.git'))) { throw 'Local analyser Git metadata unavailable' }
+          $remote = (& git -C $localAnalyser remote get-url origin).Trim()
+          if ($LASTEXITCODE -ne 0 -or $remote -notmatch 'github[.]com[:/]dbrouste/Bat-Acoustic-Analyser([.]git)?$') {
+            throw 'Unexpected Analyser Git origin'
+          }
+          $sha = '7b4f57b239051a235ab9c4484a3b069eaa2212df'
+          $scratch = Join-Path $env:RUNNER_TEMP "review-layout-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          if (Test-Path -LiteralPath $scratch) { throw 'Scratch path exists; refuse to overwrite' }
+          & git clone --quiet --no-local --no-checkout $localAnalyser $scratch
+          if ($LASTEXITCODE -ne 0) { throw 'Scratch clone failed' }
+          $fetched = $false
+          for ($attempt=1; $attempt -le 4; $attempt++) {
+            $previousPreference = $ErrorActionPreference
+            try {
+              $ErrorActionPreference = 'Continue'
+              & git -C $scratch fetch --quiet --no-tags $remote 'refs/heads/fix/scientific-review-expand-case-list-20261124' 2>$null
+              $fetchExit = $LASTEXITCODE
+            } finally {
+              $ErrorActionPreference = $previousPreference
+            }
+            if ($fetchExit -eq 0) { $fetched = $true; break }
+            if ($attempt -lt 4) { Start-Sleep -Seconds (5 * $attempt) }
+          }
+          if (-not $fetched -or (& git -C $scratch rev-parse FETCH_HEAD).Trim() -ne $sha) {
+            throw 'Cannot fetch exact unchanged review UI source SHA'
+          }
+          & git -C $scratch checkout --quiet --detach $sha
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to checkout review UI source' }
+          Push-Location $scratch
+          try {
+            & $labPython -B -m py_compile bat_analyser/scientific_review_panel.py tests/test_v4_tracking_panel.py
+            if ($LASTEXITCODE -ne 0) { throw 'Python review GUI syntax invalid' }
+            & $labPython -B -m pytest -q tests/test_v4_tracking_review.py
+            if ($LASTEXITCODE -ne 0) { throw 'V4 decisions history safety test failed' }
+            $systemPython = Get-Command python -ErrorAction SilentlyContinue
+            $candidates = @(
+              (Join-Path $localAnalyser '.venv\Scripts\python.exe'),
+              (Join-Path $env:USERPROFILE 'AppData\Local\Programs\Python\Python313\python.exe'),
+              (Join-Path $env:USERPROFILE 'AppData\Local\Programs\Python\Python312\python.exe'),
+              $systemPython.Source
+            )
+            $qtPython = $null
+            foreach ($candidate in $candidates) {
+              if (-not $candidate -or -not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+              $previousPreference = $ErrorActionPreference
+              try {
+                $ErrorActionPreference = 'Continue'
+                & $candidate -B -c "from PySide6.QtWidgets import QApplication" 2>$null
+                $probeExit = $LASTEXITCODE
+              } finally {
+                $ErrorActionPreference = $previousPreference
+              }
+              if ($probeExit -eq 0) { $qtPython = $candidate; break }
+            }
+            if (-not $qtPython) { throw 'Qt is required: no installed PySide6 Python found' }
+            & $qtPython -B -m unittest discover -s tests -p test_v4_tracking_panel.py -v
+            $qtExit = $LASTEXITCODE
+            Write-Output "REVIEW_LAYOUT_QT_PROCESS_EXIT: $qtExit"
+            if ($qtExit -ne 0) { throw 'Expanded case table Qt UI regressions failed' }
+            Write-Output 'REVIEW_LAYOUT_QT_TESTS: SUCCESS'
+          } finally {
+            Pop-Location
+          }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### Scientific review layout validation' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            "- Exact Analyser PR #23 SHA: $sha" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- Expanded draggable case list and independently scrolling editor tested with native Qt offscreen.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- All existing V4 decision history tests passed; source copies, P3 and V4 unchanged.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
