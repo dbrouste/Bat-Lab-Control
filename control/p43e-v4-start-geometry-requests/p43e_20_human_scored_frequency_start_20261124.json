@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p43e-readonly-start-geometry",
+  "note": "Run read-only start-frequency geometric diagnostics on 20 paired P4.3b human-scored positive calibration cases. V4 and sealed P3 remain untouched."
+}
