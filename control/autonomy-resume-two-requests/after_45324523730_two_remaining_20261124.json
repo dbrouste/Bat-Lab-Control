@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "resume-exact-two-cycles-after-45324523730",
+  "note": "Resume exactly remaining cycles 4 and 5 following three independently reviewed merges and Codex read-only timeout, with fail-closed safety gates. No P3."
+}
