@@ -135,6 +135,10 @@ def invoke_codex(repo, prompt, out, *, sandbox="workspace-write", timeout=900):
     return out.read_text(encoding="utf-8-sig").strip()
 
 
+class PatchTooLarge(ValueError):
+    pass
+
+
 def assert_only_expected_new_files(repo, task, initial_head):
     if git(repo, "rev-parse", "HEAD") != initial_head:
         raise ValueError("Codex moved HEAD; abort")
@@ -157,7 +161,7 @@ def assert_only_expected_new_files(repo, task, initial_head):
             raise ValueError("Binary generated file")
         total += len(data)
     if total > 45000:
-        raise ValueError("Generated patch exceeds 45 kB safety limit")
+        raise PatchTooLarge("Generated patch exceeds 45 kB safety limit")
 
 
 def tests(repo, python, task, out_dir):
@@ -281,18 +285,18 @@ def run():
             "project to be inside the code checkout. Do not forge summary "
             "fields: validate sample membership/hashes through existing helpers. "
             "The work must be a genuine diagnostic, not stub data or placeholders. "
+            "Keep the combined two files at or below 45000 bytes. "
             "Respect fixed seeds and expose important limits. "
             "TASK: " + task["goal"])
         invoke_codex(repo, prompt, work / "dev.txt", timeout=900)
-        assert_only_expected_new_files(repo, task, base)
         # One initial test and at most two *same-scope* repair attempts.
         # Never auto-repair a security/file-scope violation or reviewer veto.
         for attempt in range(3):
-            assert_only_expected_new_files(repo, task, base)
             try:
+                assert_only_expected_new_files(repo, task, base)
                 tests(repo, py, task, work / f"attempt-{attempt}")
                 break
-            except RuntimeError as failure:
+            except (RuntimeError, PatchTooLarge) as failure:
                 if attempt == 2:
                     raise RuntimeError(
                         "P4 validation still failing after two bounded repairs: "
@@ -312,12 +316,13 @@ def run():
                     "checkout by design and MUST be accepted as --project. "
                     "Allow --output in a new external reporting directory, "
                     "validate frozen hashes and prevent path traversal. "
+                    "Keep the combined two files at or below 45000 bytes; "
+                    "reuse existing helpers and remove duplication, not tests. "
                     "Fix the actual root cause and keep regression tests. "
                     "Failure excerpt: " + diagnosis)
                 invoke_codex(repo, repair_prompt,
                              work / f"repair-{attempt + 1}.txt",
                              timeout=900)
-                assert_only_expected_new_files(repo, task, base)
         before = [(repo / f).read_bytes() for f in (task["script"], task["test"])]
         review = invoke_codex(
             repo,
