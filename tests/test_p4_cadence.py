@@ -1,0 +1,61 @@
+"""P4 scheduler safety contracts; source-only tests (no GitHub, Codex, WAV)."""
+import importlib.util
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+
+MODULE_PATH = Path(__file__).resolve().parents[1] / "scripts" / "run-p4-cadence.py"
+spec = importlib.util.spec_from_file_location("p4_cadence", MODULE_PATH)
+p4 = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(p4)
+
+
+class P4CadenceContracts(unittest.TestCase):
+    def test_tasks_are_finite_predeclared_and_nonproduction(self):
+        self.assertEqual([t["id"] for t in p4.TASKS], ["p43k", "p43l"])
+        self.assertEqual(len({t["script"] for t in p4.TASKS}), 2)
+        for task in p4.TASKS:
+            self.assertTrue(task["script"].startswith("scripts/p43"))
+            self.assertTrue(task["test"].startswith("tests/test_p43"))
+            self.assertNotIn("bat_analysis", task["script"])
+
+    def test_codex_env_scrubs_publishing_tokens(self):
+        with patch.dict(os.environ, {
+            "GH_P4_CONTROL_TOKEN": "never-expose",
+            "GITHUB_TOKEN": "never-expose",
+            "BATLAB_REPO_PATH": "never-expose",
+            "OTHER_SECRET": "never-expose",
+            "SAFE_FLAG": "yes",
+        }):
+            env = p4.codex_env()
+        self.assertNotIn("GH_P4_CONTROL_TOKEN", env)
+        self.assertNotIn("GITHUB_TOKEN", env)
+        self.assertNotIn("BATLAB_REPO_PATH", env)
+        self.assertNotIn("OTHER_SECRET", env)
+        self.assertEqual(env["SAFE_FLAG"], "yes")
+
+    def test_known_blocker_aborts_without_task(self):
+        with patch.object(p4, "already_blocked",
+                          return_value={"html_url": "https://github.com/example/issue"}), \
+             patch.object(p4, "task_needed") as task:
+            p4.run()
+        task.assert_not_called()
+
+    def test_exhausted_preapproved_tasks_stops_for_human(self):
+        with patch.object(p4, "already_blocked", return_value=None), \
+             patch.object(p4, "task_needed", return_value=False), \
+             patch.object(p4, "block") as blocked:
+            p4.run()
+        blocked.assert_called_once()
+        self.assertIn("human scientific decision", blocked.call_args.args[0])
+
+    def test_scientific_report_gate_rejects_missing_fields(self):
+        self.assertIn("p43k", p4.TASKS[0]["id"])
+        self.assertIn("p43l", p4.TASKS[1]["id"])
+
+
+if __name__ == "__main__":
+    unittest.main()

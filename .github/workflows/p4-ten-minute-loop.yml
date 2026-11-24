@@ -1,0 +1,62 @@
+name: Bat Lab - P4 autonomous 10-minute development cycle
+
+on:
+  schedule:
+    # GitHub cron UTC: every 10 minutes, actual start may be delayed.
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p4-cadence-requests/*.json'
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+# Never overlap P4 dev/test sessions or ordinary scientific audits.
+# GitHub may retain one pending run while another is active.
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  one-cycle:
+    name: One bounded Codex development then runner tests
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: 'utf-8'
+      PYTHONNOUSERSITE: '1'
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+    steps:
+      - name: Trusted private controller, detached Git credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Controller source-only safety contracts
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing BATLAB_REPO_PATH' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
+            throw 'Laboratory Python interpreter unavailable'
+          }
+          & $python -B -m unittest discover -s tests -p test_p4_cadence.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4 scheduler safety tests failed' }
+      - name: Codex isolated P4 diagnostic, tests, independent review, publish or stop
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          GH_P4_CONTROL_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          & $python -B .\scripts\run-p4-cadence.py
+          if ($LASTEXITCODE -ne 0) { throw 'P4 safe-stop: check private blocker issue' }
