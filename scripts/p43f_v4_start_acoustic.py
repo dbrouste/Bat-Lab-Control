@@ -48,7 +48,7 @@ def _db(v):
     return 20.0 * math.log10(max(float(v), 1e-12))
 
 
-def spectrogram_window(y, fs, absolute_start_s):
+def spectrogram_window(y, fs, absolute_start_s, *, fft_size=FFT_SIZE, hop_size=HOP_SIZE):
     """Hann STFT, fixed 512-pt window and 64-sample hop, no zero padding.
 
     Frames are not extrapolated outside their actual audio boundaries.
@@ -58,13 +58,15 @@ def spectrogram_window(y, fs, absolute_start_s):
 
     require(fs >= 2 * 150000 and fs <= 2000000,
             "sample rate does not resolve supported ultrasonic analysis band")
+    require(fft_size in (256, 512, 1024) and hop_size == fft_size // 8,
+            "unsupported fixed-window sensitivity setting")
     require(isinstance(y, np.ndarray) and y.ndim == 1,
             "expected clipped mono audio vector")
-    require(len(y) >= FFT_SIZE and np.isfinite(y).all(),
+    require(len(y) >= fft_size and np.isfinite(y).all(),
             "short/nonfinite acoustic window")
     f, t, z = signal.stft(
-        y, fs=fs, window="hann", nperseg=FFT_SIZE,
-        noverlap=FFT_SIZE-HOP_SIZE, nfft=FFT_SIZE, boundary=None,
+        y, fs=fs, window="hann", nperseg=fft_size,
+        noverlap=fft_size-hop_size, nfft=fft_size, boundary=None,
         padded=False, scaling="spectrum")
     require(z.shape[1] >= 1, "empty STFT")
     return f, t + absolute_start_s, abs(z)
@@ -104,7 +106,8 @@ def local_power_db(freq_hz, frame_times, magnitude, t_ms, f_khz):
     return _db(peak), _db(peak)-_db(floor), abs(float(frame_times[frame])-t_s)*1000
 
 
-def support_on_paired_start(manual_raw, auto_raw, window_samples, fs, absolute_start_s):
+def support_on_paired_start(manual_raw, auto_raw, window_samples, fs, absolute_start_s,
+                            *, fft_size=FFT_SIZE, hop_size=HOP_SIZE):
     """Compare samples at IDENTICAL times along the manual first-quarter span.
 
     Only observations with >=3kHz frequency separation are suitable for
@@ -114,7 +117,8 @@ def support_on_paired_start(manual_raw, auto_raw, window_samples, fs, absolute_s
     import numpy as np
 
     manual, auto = _track(manual_raw, "manual"), _track(auto_raw, "v4")
-    f, t, magnitude = spectrogram_window(window_samples, fs, absolute_start_s)
+    f, t, magnitude = spectrogram_window(
+        window_samples, fs, absolute_start_s, fft_size=fft_size, hop_size=hop_size)
     duration = manual[-1][0]-manual[0][0]
     diffs, manual_contrast, auto_contrast, gaps = [], [], [], []
     total, indistinguishable, favors_manual, favors_auto, tied = 0,0,0,0,0

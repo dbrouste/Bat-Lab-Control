@@ -1,0 +1,80 @@
+name: Bat Lab - P4.3g sensitivity of initial V4 ridge-energy evidence
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p43g-window-sensitivity-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  sensitivity:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Compare 256/512/1024 Hann STFT on pinned calibration pairs
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or
+              $added[0] -notmatch '^control/p43g-window-sensitivity-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Exactly one new P4.3g request required'
+          }
+          $req = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($req.schema_version -ne 1 -or
+              $req.mode -ne 'p43g-readonly-window-sensitivity' -or
+              @($req.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'Unexpected P4.3g request'
+          }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing lab path' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Lab Python unavailable' }
+          & $python -B -m unittest discover -s tests -p test_p43g_v4_window_sensitivity.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4.3g STFT-window robustness tests failed' }
+          $root = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data\lab-scientific-experiments'
+          $project = Join-Path $root 'p43b-positive-paired-review-45084468299'
+          $output = Join-Path $root "p43g-v4-window-sensitivity-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $output) { throw 'Refusing overwrite of existing P4.3g analysis' }
+          & $python -B -m scripts.p43g_v4_window_sensitivity --project $project --output $output
+          if ($LASTEXITCODE -ne 0) { throw 'Real frozen-calibration P4.3g sensitivity failed' }
+          $report = Get-Content -Raw -LiteralPath (Join-Path $output 'summary.json') | ConvertFrom-Json
+          $all = 0
+          foreach ($p in $report.stability_counts.PSObject.Properties) { $all += [int]$p.Value }
+          if ($report.status -ne 'p43g_v4_acoustic_window_sensitivity_descriptive_only' -or
+              $report.review_cases -ne 20 -or
+              $report.human_flagged_start_cases -ne 12 -or $all -ne 12 -or
+              $report.source_calibration_wavs -ne 5 -or
+              $report.method.no_parameter_selection -ne $true -or
+              $report.v4_modified -ne $false -or
+              $report.p3_opened -ne $false -or
+              $report.review_modified -ne $false -or
+              $report.scientific_merge_authorized -ne $false) {
+            throw 'P4.3g sample identity, evidence totals or safety contract failed'
+          }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P4.3g — STFT window sensitivity on 12 human start-frequency errors' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            foreach ($window in @('256','512','1024')) {
+              "- Window $window: $(($report.energy_directions_by_fft.$window | ConvertTo-Json -Compress))" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            }
+            foreach ($p in $report.stability_counts.PSObject.Properties) {
+              "- $($p.Name): $($p.Value)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            }
+            "- Local per-case report: $output" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- This is not validation of fundamental frequency, an optimization or an independent benchmark.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
