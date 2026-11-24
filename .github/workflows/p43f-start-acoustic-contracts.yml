@@ -1,0 +1,36 @@
+name: Bat Lab - P4.3f synthetic STFT evidence contracts
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/p43f_v4_start_acoustic.py'
+      - 'tests/test_p43f_v4_start_acoustic.py'
+      - '.github/workflows/p43f-start-acoustic-contracts.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify synthetic 80/110 kHz support and P4.3b read-only inputs
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing lab path' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          & $python -B -m py_compile scripts/p43f_v4_start_acoustic.py tests/test_p43f_v4_start_acoustic.py
+          if ($LASTEXITCODE -ne 0) { throw 'P4.3f Python syntax failed' }
+          & $python -B -m unittest discover -s tests -p test_p43f_v4_start_acoustic.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic acoustic energy/regression contracts failed' }
