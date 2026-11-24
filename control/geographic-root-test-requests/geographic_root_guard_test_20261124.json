@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "geographic-selection-root-guard-contracts",
+  "note": "Validate pinned Analyser PR #22 with immutable scratch checkout, no WAV/JSON or P3 modifications."
+}
