@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p43f-acoustic-support-readonly",
+  "note": "Analyze same-time local STFT ridge energy on 12 human-marked first-frequency issues from 20 P4.3b paired positives and frozen 5 calibration WAVs. No V4/P3 writes."
+}
