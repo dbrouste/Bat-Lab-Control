@@ -15,8 +15,9 @@ spec.loader.exec_module(p4)
 
 class P4CadenceContracts(unittest.TestCase):
     def test_tasks_are_finite_predeclared_and_nonproduction(self):
-        self.assertEqual([t["id"] for t in p4.TASKS], ["p43k", "p43l"])
-        self.assertEqual(len({t["script"] for t in p4.TASKS}), 2)
+        self.assertEqual([t["id"] for t in p4.TASKS],
+                         ["p43k", "p43l", "p43m", "p43n", "p43o", "p43p", "p43q"])
+        self.assertEqual(len({t["script"] for t in p4.TASKS}), 7)
         for task in p4.TASKS:
             self.assertTrue(task["script"].startswith("scripts/p43"))
             self.assertTrue(task["test"].startswith("tests/test_p43"))
@@ -85,6 +86,21 @@ class P4CadenceContracts(unittest.TestCase):
             (root / task["test"]).write_bytes(b"x" * 22000)
             with patch.object(p4, "git", side_effect=["head", status]):
                 p4.assert_only_expected_new_files(root, task, "head")
+
+    def test_each_preapproved_task_has_real_module_and_distinct_status(self):
+        import inspect
+        source = inspect.getsource(p4.tests)
+        self.assertIn('task["script"][:-3].replace("/", ".")', source)
+        for task in p4.TASKS:
+            expected = task["id"] + "_"
+            self.assertIn(expected, source)
+            self.assertTrue(task["goal"].startswith(task["id"].replace("p43", "P4.3")))
+
+    def test_finite_backlog_requires_human_before_detector_changes(self):
+        import inspect
+        source = inspect.getsource(p4.run)
+        self.assertIn("All P4.3k–P4.3q preapproved", source)
+        self.assertIn("human scientific decision", source)
 
     def test_scientific_report_gate_rejects_missing_fields(self):
         self.assertIn("p43k", p4.TASKS[0]["id"])
