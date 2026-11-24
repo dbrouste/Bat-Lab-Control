@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p43d-calibration-v4-paired-summary",
+  "note": "User completed 20 human V4 reviews. Output only vetted anonymous defect type statistics; retain raw decisions and wav filenames on local runner. No V4/P3 changes."
+}
