@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "start-bounded-p4-cadence",
+  "note": "Retry P4.3k after guarded code repair PR75; up to two automatic same-scope Codex corrections, with P3 protected."
+}
