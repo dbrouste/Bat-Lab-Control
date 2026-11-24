@@ -53,6 +53,97 @@ TASKS = (
             "Never claim this tests the actual V4 detector."
         ),
     },
+    {
+        "id": "p43m",
+        "script": "scripts/p43m_harmonic_identifiability.py",
+        "test": "tests/test_p43m_harmonic_identifiability.py",
+        "goal": (
+            "P4.3m: create a SYNTHETIC-ONLY read-only harmonic-identity experiment. "
+            "Construct deterministic chirps with simultaneous fundamental plus "
+            "second/third harmonic at controlled amplitudes and independent "
+            "candidate ridges. Quantify where local brightness and continuity "
+            "alone cannot identify the fundamental. Include matched observations "
+            "at harmonic ratios and explicitly ambiguous cases without inventing "
+            "a ground-truth acoustic inference. Expose --output generating "
+            "summary.json and per-case CSV, fixed seed, documented limitations, "
+            "scientific reproducibility tests. Status "
+            "p43m_harmonic_identifiability_descriptive_only; p3_opened=false, "
+            "v4_modified=false, scientific_merge_authorized=false. "
+            "Never import production detector or open recordings/annotations."
+        ),
+    },
+    {
+        "id": "p43n",
+        "script": "scripts/p43n_echo_separation.py",
+        "test": "tests/test_p43n_echo_separation.py",
+        "goal": (
+            "P4.3n: build a deterministic synthetic-only test bench for delayed "
+            "attenuated echoes of a frequency-modulated ultrasonic chirp. "
+            "Vary echo delay and decay in a small predeclared factorial grid, "
+            "measure time-frequency overlap, ridge ambiguity and start/end "
+            "support separately, including no-echo controls and near-zero-delay "
+            "cases. Explicitly identify unresolved echo/original ambiguity; "
+            "no automatic waveform correction or detector modification. "
+            "Implement --output generating summary.json and CSV plus synthetic "
+            "regression tests. Status p43n_echo_separation_descriptive_only; "
+            "p3_opened=false, v4_modified=false, scientific_merge_authorized=false. "
+            "Never read P3, real WAVs, original labels or the V4 detector."
+        ),
+    },
+    {
+        "id": "p43o",
+        "script": "scripts/p43o_crossing_ridge_association.py",
+        "test": "tests/test_p43o_crossing_ridge_association.py",
+        "goal": (
+            "P4.3o: study chirp-trajectory association at crossings using only "
+            "fixed-seed synthetic descending frequency-modulated chirps. "
+            "Include crossing and noncrossing controls, unequal amplitudes, "
+            "different slopes, and intermittent support, with source-identity "
+            "ground truth from synthesis. Compare at least two simple "
+            "nonproduction ridge-linking costs and report switches/unknown "
+            "tracks and coverage, retaining uncertainty. Do not use production "
+            "detector or real corpus. Implement --output with summary.json/CSV "
+            "and deterministic tests. Status "
+            "p43o_crossing_ridge_association_descriptive_only; "
+            "p3_opened=false, v4_modified=false, scientific_merge_authorized=false."
+        ),
+    },
+    {
+        "id": "p43p",
+        "script": "scripts/p43p_synthetic_robustness.py",
+        "test": "tests/test_p43p_synthetic_robustness.py",
+        "goal": (
+            "P4.3p: build a fixed-seed synthetic-only sensitivity audit for "
+            "a generic local ridge support diagnostic (NOT the V4 detector): "
+            "vary STFT window, noise power, FM slope, call amplitude, and "
+            "candidate frequency offset individually using predeclared values. "
+            "Measure missing observations as unknown rather than negative, "
+            "summarize per-group variance and identify configurations where "
+            "the evidence is unstable without tuning a production threshold. "
+            "Use --output to create summary.json/CSV and synthetic repeatability "
+            "tests. Status p43p_synthetic_robustness_descriptive_only; "
+            "p3_opened=false, v4_modified=false, scientific_merge_authorized=false. "
+            "No real WAV/JSON, P3, V4 imports or detector modifications."
+        ),
+    },
+    {
+        "id": "p43q",
+        "script": "scripts/p43q_benchmark_protocol.py",
+        "test": "tests/test_p43q_benchmark_protocol.py",
+        "goal": (
+            "P4.3q: build a PURE SOURCE-ONLY proposal validator for a future "
+            "controlled calibration benchmark; do not run any scientific "
+            "evaluation or modify V4. Validate a synthetic manifest schema "
+            "which distinguishes a positive WAV with partial manual chirp "
+            "coverage from a reviewed no_chirp negative WAV, guards against "
+            "WAV-group leakage and prohibits use of P3 or source label edits. "
+            "Demonstrate refusal of unsafe/conflicting synthetic protocols "
+            "and produce a descriptive protocol template and example via "
+            "--output summary.json/CSV. Status "
+            "p43q_benchmark_protocol_descriptive_only; "
+            "p3_opened=false, v4_modified=false, scientific_merge_authorized=false. "
+            "Do not open real WAV, P3, or actual human annotations."
+        ),
 )
 
 
@@ -188,13 +279,22 @@ def tests(repo, python, task, out_dir):
                "scripts.p43k_ridge_orientation",
                "--project", str(project), "--output", str(output)]
     else:
+        # Additional predeclared studies are synthetic/source-only. Never
+        # use a fallback that re-executes P4.3l for a new task ID.
+        if task["id"] not in ("p43l", "p43m", "p43n", "p43o", "p43p", "p43q"):
+            raise ValueError("Unrecognized task; no diagnostic execution")
         cmd = [str(python), "-B", "-m",
-               "scripts.p43l_synthetic_decoys", "--output", str(output)]
+               task["script"][:-3].replace("/", "."), "--output", str(output)]
     run_cmd(cmd, cwd=repo, env=codex_env(), timeout=180)
     report = json.loads((output / "summary.json").read_text(encoding="utf-8"))
     if report.get("status") != {
         "p43k": "p43k_orientation_descriptive_only",
-        "p43l": "p43l_synthetic_decoys_descriptive_only"}[task["id"]]:
+        "p43l": "p43l_synthetic_decoys_descriptive_only",
+        "p43m": "p43m_harmonic_identifiability_descriptive_only",
+        "p43n": "p43n_echo_separation_descriptive_only",
+        "p43o": "p43o_crossing_ridge_association_descriptive_only",
+        "p43p": "p43p_synthetic_robustness_descriptive_only",
+        "p43q": "p43q_benchmark_protocol_descriptive_only"}[task["id"]]:
         raise ValueError("Diagnostic status does not match declared research task")
     if any(report.get(k) is not False for k in
            ("p3_opened", "v4_modified", "scientific_merge_authorized")):
@@ -252,7 +352,7 @@ def run():
         return
     task = next((x for x in TASKS if task_needed(x)), None)
     if task is None:
-        block("P4.3k and P4.3l descriptive research are complete. "
+        block("All P4.3k–P4.3q preapproved read-only studies are complete. "
               "A human scientific decision is required before a V4 detector variant "
               "or independent benchmark. No further safe preapproved tasks.")
         return
@@ -285,6 +385,9 @@ def run():
             "project to be inside the code checkout. Do not forge summary "
             "fields: validate sample membership/hashes through existing helpers. "
             "The work must be a genuine diagnostic, not stub data or placeholders. "
+            "Run as a module from the cloned controller source and import only "
+            "portable available libraries; provide synthetic data factories, "
+            "actual measured calculations, tests and explicit uncertainty. "
             "Keep the combined two files at or below 45000 bytes. "
             "Respect fixed seeds and expose important limits. "
             "TASK: " + task["goal"])
