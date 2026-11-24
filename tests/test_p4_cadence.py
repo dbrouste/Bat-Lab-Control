@@ -64,7 +64,7 @@ class P4CadenceContracts(unittest.TestCase):
         import inspect
         source = inspect.getsource(p4.run)
         self.assertIn("calibration --project path OUTSIDE", source)
-        self.assertIn("validate the project", source)
+        self.assertIn("Validate the project", source)
 
     def test_scientific_report_gate_rejects_missing_fields(self):
         self.assertIn("p43k", p4.TASKS[0]["id"])
