@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p43d-calibration-v4-paired-summary",
+  "note": "User completed all 20 P4.3b human reviews. Read-only P4.3d science report with V4 multi-label categories; no changes to source recordings, decisions, detector or sealed P3."
+}
