@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p43c-expanded-case-list-qt-check",
+  "note": "Review P4.3c Qt case list should show several rows, splitter drag, details scrolling; verify no human decisions modified."
+}
