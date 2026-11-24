@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "start-bounded-p4-cadence",
+  "note": "PR78 merged; eight controller safety tests passed in run 45474750731. Resume P4.3k with bounded size repair and unchanged 45000-byte limit."
+}
