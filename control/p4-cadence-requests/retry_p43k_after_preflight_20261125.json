@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "start-bounded-p4-cadence",
+  "note": "Re-run P4.3k after PR76 preflight correction; Codex may repair two times and must pass frozen calibration checks."
+}
