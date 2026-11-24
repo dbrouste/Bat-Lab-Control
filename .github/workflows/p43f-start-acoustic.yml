@@ -1,0 +1,81 @@
+name: Bat Lab - P4.3f acoustic evidence for initial V4 tracking
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'control/p43f-start-acoustic-requests/*.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  acoustic-evidence:
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Evaluate pinned V4/manual acoustic support without any detector or P3
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [string[]]$added = @(& git diff --name-only --diff-filter=A HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $added.Count -ne 1 -or
+              $added[0] -notmatch '^control/p43f-start-acoustic-requests/[a-z0-9_-]+[.]json$') {
+            throw 'Exactly one P4.3f read-only acoustic request expected'
+          }
+          $req = Get-Content -Raw -LiteralPath $added[0] | ConvertFrom-Json
+          if ($req.schema_version -ne 1 -or
+              $req.mode -ne 'p43f-acoustic-support-readonly' -or
+              @($req.PSObject.Properties.Name | Where-Object { $_ -notin @('schema_version','mode','note') }).Count -ne 0) {
+            throw 'Unexpected P4.3f request'
+          }
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing BATLAB_REPO_PATH' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Missing lab Python' }
+          & $python -B -m unittest discover -s tests -p test_p43f_v4_start_acoustic.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4.3f synthetic spectral/immutability tests failed' }
+          $root = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data\lab-scientific-experiments'
+          $project = Join-Path $root 'p43b-positive-paired-review-45084468299'
+          $output = Join-Path $root "p43f-v4-start-acoustic-$env:GITHUB_RUN_ID"
+          if (Test-Path -LiteralPath $output) { throw 'Refusing to overwrite a previous acoustic diagnostic' }
+          & $python -B -m scripts.p43f_v4_start_acoustic --project $project --output $output
+          if ($LASTEXITCODE -ne 0) { throw 'P4.3f real calibration WAV acoustic diagnosis failed' }
+          $report = Get-Content -Raw -LiteralPath (Join-Path $output 'summary.json') | ConvertFrom-Json
+          $total = 0
+          foreach ($p in $report.evidence_direction_among_flagged.PSObject.Properties) {
+            $total += [int]$p.Value
+          }
+          if ($report.status -ne 'p43f_v4_start_acoustic_support_descriptive_only' -or
+              $report.review_cases -ne 20 -or
+              $report.source_calibration_wavs -ne 5 -or
+              $report.human_start_frequency_flags -ne 12 -or $total -ne 12 -or
+              $report.source_review_modified -ne $false -or
+              $report.detector_v4_changed -ne $false -or
+              $report.p3_independent_test_opened -ne $false -or
+              $report.scientific_merge_authorized -ne $false) {
+            throw 'Frozen calibration/cohort identity or research safety checks failed'
+          }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            '### P4.3f — Acoustic support for V4 frequency-start error cohort' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- 20 pinned paired review controls on 5 calibration WAVs; 12 human start-frequency flags.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            foreach ($p in $report.evidence_direction_among_flagged.PSObject.Properties) {
+              "- $($p.Name): $($p.Value)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            }
+            "- Local reports: $output\summary.json and $output\paired_acoustic_evidence.csv" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- Audio ridge-energy comparison is a descriptive hypothesis, not a proof of correct fundamental or V4 improvement.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            '- No detector, original annotation, sealed P3 test or production threshold modified.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
