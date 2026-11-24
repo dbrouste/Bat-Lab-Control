@@ -144,6 +144,7 @@ TASKS = (
             "p3_opened=false, v4_modified=false, scientific_merge_authorized=false. "
             "Do not open real WAV, P3, or actual human annotations."
         ),
+    },
 )
 
 
