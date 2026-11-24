@@ -49,7 +49,10 @@ jobs:
             throw 'Laboratory Python interpreter unavailable'
           }
           & $python -B -m unittest discover -s tests -p test_p4_cadence.py -v
-          if ($LASTEXITCODE -ne 0) { throw 'P4 scheduler safety tests failed' }
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning 'P4 scheduler safety contracts failed; enter controlled recovery/issue stage'
+            "P4_PREFLIGHT_FAILURE=$LASTEXITCODE" | Out-File -FilePath "$env:RUNNER_TEMP\p4-preflight-failure.flag" -Encoding ascii
+          }
       - name: Codex isolated P4 diagnostic, tests, independent review, publish or stop
         shell: powershell
         env:
@@ -58,5 +61,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (Test-Path -LiteralPath "$env:RUNNER_TEMP\p4-preflight-failure.flag") {
+            Write-Error 'P4 controller contracts failed; no Codex/development is authorized. Requires recovery of controller tests.'
+            exit 1
+          }
           & $python -B .\scripts\run-p4-cadence.py
           if ($LASTEXITCODE -ne 0) { throw 'P4 safe-stop: check private blocker issue' }
