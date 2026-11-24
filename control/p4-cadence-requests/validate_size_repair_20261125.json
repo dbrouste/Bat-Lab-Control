@@ -1,0 +1,5 @@
+{
+  "purpose": "Validate P4 cadence source-only contracts after PR 78; retain issue 77 until successful validation.",
+  "mode": "validation_with_blocker",
+  "pr": 78
+}
