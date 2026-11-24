@@ -66,6 +66,26 @@ class P4CadenceContracts(unittest.TestCase):
         self.assertIn("calibration --project path OUTSIDE", source)
         self.assertIn("Validate the project", source)
 
+    def test_size_failure_distinct_from_scope_failure(self):
+        task = p4.TASKS[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in (task["script"], task["test"]):
+                file = root / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b"x" * 23000)
+            status = "\n".join("?? " + name for name in (task["script"], task["test"]))
+            with patch.object(p4, "git", side_effect=["head", status]):
+                with self.assertRaises(p4.PatchTooLarge):
+                    p4.assert_only_expected_new_files(root, task, "head")
+            with patch.object(p4, "git", side_effect=["head", status + "\n M protected.py"]):
+                with self.assertRaises(ValueError) as error:
+                    p4.assert_only_expected_new_files(root, task, "head")
+                self.assertNotIsInstance(error.exception, p4.PatchTooLarge)
+            (root / task["test"]).write_bytes(b"x" * 22000)
+            with patch.object(p4, "git", side_effect=["head", status]):
+                p4.assert_only_expected_new_files(root, task, "head")
+
     def test_scientific_report_gate_rejects_missing_fields(self):
         self.assertIn("p43k", p4.TASKS[0]["id"])
         self.assertIn("p43l", p4.TASKS[1]["id"])
