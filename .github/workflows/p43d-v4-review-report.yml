@@ -63,6 +63,27 @@ jobs:
               $summary.scientific_merge_authorized -ne $false) {
             throw 'Paired-review report identity, totals or safety gate failed'
           }
+          # Log only approved aggregate scientific counts. Do not expose
+          # free-text human decisions, recording filenames, source paths, or
+          # mutable annotation JSONs. The full report stays on the runner.
+          $publicCounts = [ordered]@{
+            status = $summary.status
+            v4_scored = $summary.v4_scored
+            v4_unscored = $summary.v4_unscored
+            v4_status_counts = $summary.v4_status_counts
+            v4_cases_with_any_issue = $summary.v4_cases_with_any_issue
+            v4_issue_counts_nonexclusive = $summary.v4_issue_counts_nonexclusive
+            v4_issue_combinations = $summary.v4_issue_combinations
+            number_of_issues_per_case = $summary.number_of_issues_per_case
+            signal_classes_among_v4_scored = $summary.signal_classes_among_v4_scored
+            manual_annotation_assessment_among_v4_scored = $summary.manual_annotation_assessment_among_v4_scored
+            manual_vs_v4_status_among_scored = $summary.manual_vs_v4_status_among_scored
+            v4_uncertain_case_ids = $summary.v4_uncertain_case_ids
+            reference_signal_disagreement_case_ids = $summary.reference_signal_disagreement_case_ids
+            special_control_p42g_056 = $summary.p42g_056
+            recordings_with_any_v4_issue = $summary.recordings_with_any_v4_issue
+          }
+          Write-Output ("P43D_SAFE_AGGREGATES: " + ($publicCounts | ConvertTo-Json -Compress -Depth 8))
           if ($env:GITHUB_STEP_SUMMARY) {
             '### P4.3d — V4 manual defect review (positive calibration controls only)' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
             "- V4 assessments recorded: $($summary.v4_scored)/20 on five calibration WAVs" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
