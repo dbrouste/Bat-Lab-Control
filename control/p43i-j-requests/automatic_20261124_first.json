@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "p43i-j-readonly-automatic",
+  "note": "Continue P4 automatically from completed P4.3h: gated P4.3i diagnostic, then P4.3j cross-synthesis; no detector change and no P3."
+}
