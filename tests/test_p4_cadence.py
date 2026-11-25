@@ -17,11 +17,12 @@ spec.loader.exec_module(p4)
 class P4CadenceContracts(unittest.TestCase):
     def test_tasks_are_finite_predeclared_and_nonproduction(self):
         self.assertEqual([t["id"] for t in p4.TASKS],
-                         ["p43k", "p43l", "p43m", "p43n", "p43o", "p43p", "p43q"])
-        self.assertEqual(len({t["script"] for t in p4.TASKS}), 7)
+                         ["p43k", "p43l", "p43m", "p43n", "p43o", "p43p", "p43q",
+                          "p44a", "p44b", "p44c", "p44d", "p44e"])
+        self.assertEqual(len({t["script"] for t in p4.TASKS}), 12)
         for task in p4.TASKS:
-            self.assertTrue(task["script"].startswith("scripts/p43"))
-            self.assertTrue(task["test"].startswith("tests/test_p43"))
+            self.assertTrue(task["script"].startswith(("scripts/p43", "scripts/p44")))
+            self.assertTrue(task["test"].startswith(("tests/test_p43", "tests/test_p44")))
             self.assertNotIn("bat_analysis", task["script"])
 
     def test_codex_env_scrubs_publishing_tokens(self):
@@ -97,12 +98,12 @@ class P4CadenceContracts(unittest.TestCase):
         for task in p4.TASKS:
             expected = task["id"] + "_"
             self.assertIn(expected, source)
-            self.assertTrue(task["goal"].startswith(task["id"].replace("p43", "P4.3")))
+            self.assertTrue(task["goal"].startswith(task["id"].replace("p43", "P4.3").replace("p44", "P4.4")))
 
     def test_finite_backlog_requires_human_before_detector_changes(self):
         import inspect
         source = inspect.getsource(p4.run)
-        self.assertIn("All P4.3k–P4.3q preapproved", source)
+        self.assertIn("All P4.3k–P4.4e preapproved", source)
         self.assertIn("human scientific decision", source)
 
     def test_next_task_uses_repository_dispatch_exactly_once(self):
@@ -182,6 +183,21 @@ class P4CadenceContracts(unittest.TestCase):
             "approved": True, "reason": "Scientific checks complete and no unexplained omissions"
         }))
         self.assertIsNone(result)
+
+    def test_p44_predeclared_tasks_have_no_production_or_test_access(self):
+        for task in p4.TASKS[7:]:
+            self.assertTrue(task["id"].startswith("p44"))
+            self.assertIn("p3_opened=false", task["goal"])
+            self.assertIn("v4_modified=false", task["goal"])
+            self.assertIn("scientific_merge_authorized=false", task["goal"])
+            self.assertIn("descriptive_only", task["goal"])
+            self.assertNotIn("--project", task["goal"])
+
+    def test_p44_requires_human_scientific_gate_after_final_task(self):
+        import inspect
+        source = inspect.getsource(p4.continue_bounded_backlog)
+        self.assertIn("P4.4e preapproved", source)
+        self.assertIn("human scientific decision", source)
 
     def test_scientific_report_gate_rejects_missing_fields(self):
         self.assertIn("p43k", p4.TASKS[0]["id"])
