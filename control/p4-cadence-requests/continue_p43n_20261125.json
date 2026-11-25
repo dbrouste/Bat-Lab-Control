@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "start-bounded-p4-cadence",
+  "note": "Continue P4 autonomously after successful P4.3m PR84; next preapproved task P4.3n synthetic echo separation. Respect concurrency, P3/V4 protections, and fail-closed policies."
+}
