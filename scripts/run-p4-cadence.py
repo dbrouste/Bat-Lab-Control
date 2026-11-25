@@ -145,6 +145,36 @@ TASKS = (
             "Do not open real WAV, P3, or actual human annotations."
         ),
     },
+    {
+        "id": "p44a",
+        "script": "scripts/p44a_evidence_inventory.py",
+        "test": "tests/test_p44a_evidence_inventory.py",
+        "goal": ("P4.4a: Consolidate the already checked-in P4.3k–q diagnostic SOURCE and tests, without opening data files. Produce a reproducible evidence inventory with module names, fixed synthetic limitations, and explicitly unknown real-world effectiveness. Calculate a machine-readable comparison matrix of diagnostic assumptions and failure mechanisms, with traceable source-relative references. No claimed detector performance. CLI --output writes summary.json and CSV; tests verify required modules and fail closed on absent sources. Status p44a_evidence_inventory_descriptive_only; p3_opened=false, v4_modified=false, scientific_merge_authorized=false."),
+    },
+    {
+        "id": "p44b",
+        "script": "scripts/p44b_isolated_ridge_candidates.py",
+        "test": "tests/test_p44b_isolated_ridge_candidates.py",
+        "goal": ("P4.4b: Build a genuinely experimental SYNTHETIC-ONLY comparison of two alternative nonproduction ridge linking methods on deterministic constructed chirps with harmonics, echoes, and crossings, with fixed parameter grid and abstention on ambiguity. Include source identity ground truth only from synthesis; report coverage, identity switches and uncertainty by scenario, not V4 detection performance. CLI --output produces summary.json/CSV with tests. Do not import or alter detector, P3, or annotations. Status p44b_isolated_ridge_candidates_descriptive_only; p3_opened=false, v4_modified=false, scientific_merge_authorized=false."),
+    },
+    {
+        "id": "p44c",
+        "script": "scripts/p44c_calibration_readiness.py",
+        "test": "tests/test_p44c_calibration_readiness.py",
+        "goal": ("P4.4c: Implement a SOURCE-ONLY calibration readiness/protocol validator using fictional fixtures. Define explicit provenance, mutually exclusive reviewed no_chirp WAV versus partially annotated positive WAV, session/group leakage prevention, frozen baseline identifier and preregistered paired metrics with missing outcomes tracked as unknown. Do not open actual calibration recordings, labels, P3 or run any detector comparison. Produce summary.json and CSV via --output, deterministic tests and fail-closed examples. Report limitations and that controlled real-data evaluation requires separately approved access and protocol. Status p44c_calibration_readiness_descriptive_only; p3_opened=false, v4_modified=false, scientific_merge_authorized=false."),
+    },
+    {
+        "id": "p44d",
+        "script": "scripts/p44d_residual_error_triage.py",
+        "test": "tests/test_p44d_residual_error_triage.py",
+        "goal": ("P4.4d: Build a SYNTHETIC-ONLY error triage tool for crossing, echo, harmonic dominance, frequency start/end offsets and noise using deterministic fictional cases. Rank review priority without touching or creating real labels, with auditable tie breaking and separate unresolvable/unknown category, not a claim about real V4 failures. CLI --output writes summary.json/CSV; fixed seed and regression tests. Status p44d_residual_error_triage_descriptive_only; p3_opened=false, v4_modified=false, scientific_merge_authorized=false."),
+    },
+    {
+        "id": "p44e",
+        "script": "scripts/p44e_decision_gate.py",
+        "test": "tests/test_p44e_decision_gate.py",
+        "goal": ("P4.4e: Produce a SOURCE-ONLY preregistration and research decision gate for whether to pursue a subsequent human-approved real-calibration benchmark. Validate fictional metrics and preserve explicit no_chirp negatives, partial annotation rules, held-out P3 embargo, baseline V4 immutability, stop/go outcome requiring human authorization. No automatic promotion or production changes. CLI --output writes summary.json/CSV with tests of fail-closed policy and no metrics fabrication. Status p44e_decision_gate_descriptive_only; p3_opened=false, v4_modified=false, scientific_merge_authorized=false."),
+    },
 )
 
 
@@ -283,7 +313,7 @@ def tests(repo, python, task, out_dir):
     else:
         # Additional predeclared studies are synthetic/source-only. Never
         # use a fallback that re-executes P4.3l for a new task ID.
-        if task["id"] not in ("p43l", "p43m", "p43n", "p43o", "p43p", "p43q"):
+        if task["id"] not in ("p43l", "p43m", "p43n", "p43o", "p43p", "p43q", "p44a", "p44b", "p44c", "p44d", "p44e"):
             raise ValueError("Unrecognized task; no diagnostic execution")
         cmd = [str(python), "-B", "-m",
                task["script"][:-3].replace("/", "."), "--output", str(output)]
@@ -296,7 +326,12 @@ def tests(repo, python, task, out_dir):
         "p43n": "p43n_echo_separation_descriptive_only",
         "p43o": "p43o_crossing_ridge_association_descriptive_only",
         "p43p": "p43p_synthetic_robustness_descriptive_only",
-        "p43q": "p43q_benchmark_protocol_descriptive_only"}[task["id"]]:
+        "p43q": "p43q_benchmark_protocol_descriptive_only",
+        "p44a": "p44a_evidence_inventory_descriptive_only",
+        "p44b": "p44b_isolated_ridge_candidates_descriptive_only",
+        "p44c": "p44c_calibration_readiness_descriptive_only",
+        "p44d": "p44d_residual_error_triage_descriptive_only",
+        "p44e": "p44e_decision_gate_descriptive_only"}[task["id"]]:
         raise ValueError("Diagnostic status does not match declared research task")
     if any(report.get(k) is not False for k in
            ("p3_opened", "v4_modified", "scientific_merge_authorized")):
@@ -368,7 +403,7 @@ def continue_bounded_backlog(completed_task_id):
         return
     next_task = next((x for x in TASKS if task_needed(x)), None)
     if next_task is None:
-        block("All P4.3k–P4.3q preapproved read-only studies are complete. "
+        block("All P4.3k–P4.4e preapproved read-only studies are complete. "
               "A human scientific decision is required before a V4 detector variant "
               "or independent benchmark. No further safe preapproved tasks.")
         return
@@ -463,7 +498,7 @@ def run():
     task = next((x for x in TASKS if task_needed(x)), None)
     if task is None:
         replay_completed_protocol()
-        block("All P4.3k–P4.3q preapproved read-only studies are complete. "
+        block("All P4.3k–P4.4e preapproved read-only studies are complete. "
               "A human scientific decision is required before a V4 detector variant "
               "or independent benchmark. No further safe preapproved tasks.")
         return
