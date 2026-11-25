@@ -1,4 +1,4 @@
-# P4.3q — source-only benchmark proposal
+# P4.3q â€” source-only benchmark proposal
 
 Issue: https://github.com/dbrouste/Bat-Lab-Control/issues/93
 
@@ -85,8 +85,8 @@ SHA-256 values:
 | --- | --- |
 | scripts/p43q_benchmark_protocol.py | e7e729f70a7edae8541f8a408c7eef53a2867eb545ca5ee82a62d7143c3a0eef |
 | tests/test_p43q_benchmark_protocol.py | ca68db47d2b35315798249fa4e626b1e29d44dbddda00d20eac484ec5779c8a0 |
-| scripts/run-p4-cadence.py | dc4576c9d02e58be7aeca33468e519caead4b4557361dc327aa2b864e275a1e9 |
-| tests/test_p4_cadence.py | 337a15ed7a464d46012eab03866f392e13cbb9dd3663824a2611d49c58db186e |
+| scripts/run-p4-cadence.py | a3ef434a3d519db9452b93222e34b58ba963878143eaf01b0ada8e43b0caeca0 |
+| tests/test_p4_cadence.py | d63a5def8753e6e1a9876126550665b39a4f80502baab27c1bad45e64fcc9729 |
 
 After merge and resolution of #93, a new request under the existing
 `control/p4-cadence-requests/` push trigger resumes the cadence. When all tasks
