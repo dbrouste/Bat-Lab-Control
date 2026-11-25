@@ -151,6 +151,35 @@ class P4CadenceContracts(unittest.TestCase):
         self.assertIn('Codex initial generation timeout', source)
         self.assertIn('no scientific files published', source)
 
+    def test_independent_review_veto_retains_reason_and_redacts_token(self):
+        import json
+        with patch.dict(os.environ, {"GH_P4_CONTROL_TOKEN": "secret-987"}):
+            with self.assertRaises(RuntimeError) as err:
+                p4.require_approved_scientific_review(json.dumps({
+                    "approved": False,
+                    "reason": "There is a scientific problem with source evidence secret-987"
+                }))
+        self.assertIn("scientific problem", str(err.exception))
+        self.assertNotIn("secret-987", str(err.exception))
+        self.assertIn("<redacted>", str(err.exception))
+
+    def test_independent_review_invalid_or_missing_fields_fails_closed(self):
+        import json
+        for response in ("not valid JSON", "[]",
+                         json.dumps({"approved": True, "reason": "short"}),
+                         json.dumps({"approved": "true", "reason": "Long reviewer reason for scientific gate check"}),
+                         json.dumps({"approved": False, "reason": "short"})):
+            with self.subTest(response=response):
+                with self.assertRaises(RuntimeError):
+                    p4.require_approved_scientific_review(response)
+
+    def test_independent_review_accepts_valid_approval_only(self):
+        import json
+        result = p4.require_approved_scientific_review(json.dumps({
+            "approved": True, "reason": "Scientific checks complete and no unexplained omissions"
+        }))
+        self.assertIsNone(result)
+
     def test_scientific_report_gate_rejects_missing_fields(self):
         self.assertIn("p43k", p4.TASKS[0]["id"])
         self.assertIn("p43l", p4.TASKS[1]["id"])
