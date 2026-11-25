@@ -145,6 +145,105 @@ TASKS = (
             "Do not open real WAV, P3, or actual human annotations."
         ),
     },
+    {
+        "id": "p44a",
+        "script": "scripts/p44a_evidence_inventory.py",
+        "test": "tests/test_p44a_evidence_inventory.py",
+        "goal": (
+            "P4.4a: create a source-only, reproducible inventory of the "
+            "already published P4.3 diagnostic modules. Distinguish "
+            "observed synthetic evidence, unverified interpretations, "
+            "and hypotheses for harmomics, echoes, crossed ridges and "
+            "noise robustness. Use static source metadata and fixed "
+            "toy examples, never assume raw prior experiment results "
+            "exist or claim performance gains. Provide --output with "
+            "summary.json and CSV of candidate mechanisms and limitations; "
+            "fixed-seed tests for honest unknowns. Status "
+            "p44a_evidence_inventory_descriptive_only, synthetic_only=true, "
+            "p3_opened=false, v4_modified=false, review_modified=false, "
+            "scientific_merge_authorized=false; no real WAV or labels."
+        ),
+    },
+    {
+        "id": "p44b",
+        "script": "scripts/p44b_shadow_ridge_candidates.py",
+        "test": "tests/test_p44b_shadow_ridge_candidates.py",
+        "goal": (
+            "P4.4b: implement two isolated candidate ridge-association "
+            "strategies for synthetic trajectories (harmonic-aware "
+            "support and echo-aware continuity) alongside a simple "
+            "toy baseline, NOT the V4 detector. Prespecify fixed "
+            "settings, splits and error metrics before running cases. "
+            "Include harmonics, echoes, crossing chirps, noise and "
+            "unobservable samples, document tradeoffs and forbid any "
+            "claim of improving real recordings. Expose --output "
+            "summary.json and per-case CSV; deterministic tests. Status "
+            "p44b_shadow_ridge_candidates_descriptive_only, synthetic_only=true, "
+            "p3_opened=false, v4_modified=false, review_modified=false, "
+            "scientific_merge_authorized=false. Never import or change V4."
+        ),
+    },
+    {
+        "id": "p44c",
+        "script": "scripts/p44c_calibration_scoring_contract.py",
+        "test": "tests/test_p44c_calibration_scoring_contract.py",
+        "goal": (
+            "P4.4c: build a SOURCE-ONLY dry-run scorer and preregistered "
+            "schema for future calibration comparison, using only "
+            "fictional synthetic manifests, NEVER real calibration WAV/JSON. "
+            "Specify per-positive annotated chirp recall, geometry and "
+            "time/frequency errors, and false proposals only per explicitly "
+            "exhaustively reviewed no_chirp WAV with usable duration. "
+            "Do NOT count unlabeled regions or partially annotated "
+            "positive WAV as negatives. Reject P3, partition leakage, "
+            "unverified no_chirp, sample-group overlap and modified "
+            "manual labels. No detector evaluation or threshold tuning. "
+            "Output synthetic summary.json and fixture CSV, tests fail "
+            "closed on invalid manifests. Status "
+            "p44c_calibration_scoring_contract_descriptive_only; "
+            "synthetic_only=true, p3_opened=false, v4_modified=false, "
+            "review_modified=false, scientific_merge_authorized=false."
+        ),
+    },
+    {
+        "id": "p44d",
+        "script": "scripts/p44d_error_review_queue.py",
+        "test": "tests/test_p44d_error_review_queue.py",
+        "goal": (
+            "P4.4d: source-only generator for a reproducible scientific "
+            "review-queue schema from fictional error cases. Prioritize "
+            "ambiguous fundamental/harmonic, echo versus chirp, "
+            "crossing/identity switch, start/end mismatches and uncertain "
+            "coverage; track exact case provenance and deduplicate without "
+            "editing any original annotations. Distinguish unknown, "
+            "partially annotated and reviewed negatives. Produce --output "
+            "summary.json and CSV, with fixed-seed tests that refuse "
+            "unsafe filesystem paths and unsupported case identities. "
+            "Status p44d_error_review_queue_descriptive_only; "
+            "synthetic_only=true, p3_opened=false, v4_modified=false, "
+            "review_modified=false, scientific_merge_authorized=false."
+        ),
+    },
+    {
+        "id": "p44e",
+        "script": "scripts/p44e_candidate_decision_gate.py",
+        "test": "tests/test_p44e_candidate_decision_gate.py",
+        "goal": (
+            "P4.4e: implement a source-only, fail-closed candidate "
+            "decision and scientific checklist using fictional scores. "
+            "Do not promote any algorithm; require preregistered "
+            "calibration metrics, explicit reliable no_chirp negatives, "
+            "grouped uncertainty across sessions, no leakage, frozen "
+            "baseline identity and human approval before any V4 change "
+            "or new independent test. Reject incomplete evidence; make "
+            "unknown outcomes explicit. Produce --output summary.json "
+            "and CSV describing gates, decisions and limitations, "
+            "with tests for invalid/ambiguous evidence. Status "
+            "p44e_candidate_decision_gate_descriptive_only; "
+            "synthetic_only=true, p3_opened=false, v4_modified=false, "
+            "review_modified=false, scientific_merge_authorized=false."
+        ),
+    },
 )
 
 
@@ -283,7 +382,8 @@ def tests(repo, python, task, out_dir):
     else:
         # Additional predeclared studies are synthetic/source-only. Never
         # use a fallback that re-executes P4.3l for a new task ID.
-        if task["id"] not in ("p43l", "p43m", "p43n", "p43o", "p43p", "p43q"):
+        if task["id"] not in ("p43l", "p43m", "p43n", "p43o", "p43p", "p43q",
+                               "p44a", "p44b", "p44c", "p44d", "p44e"):
             raise ValueError("Unrecognized task; no diagnostic execution")
         cmd = [str(python), "-B", "-m",
                task["script"][:-3].replace("/", "."), "--output", str(output)]
@@ -296,7 +396,12 @@ def tests(repo, python, task, out_dir):
         "p43n": "p43n_echo_separation_descriptive_only",
         "p43o": "p43o_crossing_ridge_association_descriptive_only",
         "p43p": "p43p_synthetic_robustness_descriptive_only",
-        "p43q": "p43q_benchmark_protocol_descriptive_only"}[task["id"]]:
+        "p43q": "p43q_benchmark_protocol_descriptive_only",
+        "p44a": "p44a_evidence_inventory_descriptive_only",
+        "p44b": "p44b_shadow_ridge_candidates_descriptive_only",
+        "p44c": "p44c_calibration_scoring_contract_descriptive_only",
+        "p44d": "p44d_error_review_queue_descriptive_only",
+        "p44e": "p44e_candidate_decision_gate_descriptive_only"}[task["id"]]:
         raise ValueError("Diagnostic status does not match declared research task")
     if any(report.get(k) is not False for k in
            ("p3_opened", "v4_modified", "scientific_merge_authorized")):
@@ -316,6 +421,14 @@ def tests(repo, python, task, out_dir):
             or (report.get("synthetic_cases"), report.get("accepted_protocols"),
                 report.get("rejected_protocols")) != (11, 1, 10)):
         raise ValueError("P4.3q source-only fixture contract missing or violated")
+    if task["id"].startswith("p44") and (
+            report.get("synthetic_only") is not True
+            or any(report.get(k) is not False for k in (
+                "review_modified", "real_wav_opened",
+                "original_annotations_opened",
+                "production_detector_imported_or_executed",
+                "scientific_evaluation_run"))):
+        raise ValueError("P4.4 source-only protection contract violated")
     return report
 
 
@@ -368,7 +481,7 @@ def continue_bounded_backlog(completed_task_id):
         return
     next_task = next((x for x in TASKS if task_needed(x)), None)
     if next_task is None:
-        block("All P4.3k–P4.3q preapproved read-only studies are complete. "
+        block("All P4.3k–P4.4e preapproved read-only studies are complete. "
               "A human scientific decision is required before a V4 detector variant "
               "or independent benchmark. No further safe preapproved tasks.")
         return
@@ -462,8 +575,9 @@ def run():
         return
     task = next((x for x in TASKS if task_needed(x)), None)
     if task is None:
-        replay_completed_protocol()
-        block("All P4.3k–P4.3q preapproved read-only studies are complete. "
+        # P4.3q was already independently verified before P4.4.
+        # Never rerun its frozen scientific reviewer on every idle scheduler tick.
+        block("All P4.3k–P4.4e preapproved read-only studies are complete. "
               "A human scientific decision is required before a V4 detector variant "
               "or independent benchmark. No further safe preapproved tasks.")
         return
@@ -499,6 +613,9 @@ def run():
             "P4.3b calibration project, real WAV, human labels, or external "
             "datasets. Do not request --project. Generate only reproducible "
             "synthetic cases and use --output for generated reports. "
+            "P4.4 prototypes are isolated shadow methods, NOT V4, and may "
+            "only run on fictional fixtures; preparing a scorer is NOT permission "
+            "to open calibration, relabel audio, evaluate V4 or claim real gains. "
         )
         prompt = (
             "Implement exactly one constrained SCIENTIFIC READ-ONLY research task "
