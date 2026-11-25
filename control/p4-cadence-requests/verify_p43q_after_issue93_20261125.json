@@ -1,0 +1,14 @@
+{
+  "request": "verify_p43q_after_issue93",
+  "task": "p43q",
+  "mode": "existing_cadence_completion_replay",
+  "resolved_issue": 93,
+  "merged_pr": 94,
+  "merge_commit": "1dd564db6235d9112ba8bff35d698ad21f0bf54c",
+  "controller_safety_run": 45604503382,
+  "scientific_review_required": true,
+  "synthetic_only": true,
+  "p3_opened": false,
+  "v4_modified": false,
+  "human_annotations_opened": false
+}
