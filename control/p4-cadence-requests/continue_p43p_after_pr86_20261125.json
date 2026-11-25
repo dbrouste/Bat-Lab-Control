@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "start-bounded-p4-cadence",
+  "note": "PR87 p43o validated and merged; PR86 controller chain fix validated and merged; start p43p and let verified-success-only repository_dispatch chain p43q. P3/V4/annotations protected."
+}
