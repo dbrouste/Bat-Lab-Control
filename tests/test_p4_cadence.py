@@ -135,6 +135,22 @@ class P4CadenceContracts(unittest.TestCase):
         stop.assert_called_once()
         self.assertIn("human scientific decision", stop.call_args.args[0])
 
+    def test_synthetic_tasks_never_receive_external_calibration_instruction(self):
+        import inspect
+        source = inspect.getsource(p4.run)
+        self.assertIn('if task["id"] == "p43k" else', source)
+        self.assertIn("This task is strictly synthetic/source-only", source)
+        self.assertIn("Do not request --project", source)
+        self.assertIn("NEVER open the frozen", source)
+
+    def test_codex_generation_timeout_is_bounded_and_stops(self):
+        import inspect
+        source = inspect.getsource(p4.run)
+        self.assertIn('timeout=900', source)
+        self.assertIn('except subprocess.TimeoutExpired as exc:', source)
+        self.assertIn('Codex initial generation timeout', source)
+        self.assertIn('no scientific files published', source)
+
     def test_scientific_report_gate_rejects_missing_fields(self):
         self.assertIn("p43k", p4.TASKS[0]["id"])
         self.assertIn("p43l", p4.TASKS[1]["id"])
