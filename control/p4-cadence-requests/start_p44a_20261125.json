@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "start-bounded-p4-cadence",
+  "note": "Authorized P4.4a–e bounded research backlog after PR96 validated. Start P4.4a. Maintain P3 embargo, V4/annotation immutability, descriptive-only findings, independent review and fail-closed human gate after P4.4e."
+}
