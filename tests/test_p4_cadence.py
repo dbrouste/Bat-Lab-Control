@@ -17,11 +17,12 @@ spec.loader.exec_module(p4)
 class P4CadenceContracts(unittest.TestCase):
     def test_tasks_are_finite_predeclared_and_nonproduction(self):
         self.assertEqual([t["id"] for t in p4.TASKS],
-                         ["p43k", "p43l", "p43m", "p43n", "p43o", "p43p", "p43q"])
-        self.assertEqual(len({t["script"] for t in p4.TASKS}), 7)
+                         ["p43k", "p43l", "p43m", "p43n", "p43o", "p43p", "p43q",
+                          "p44a", "p44b", "p44c", "p44d", "p44e"])
+        self.assertEqual(len({t["script"] for t in p4.TASKS}), 12)
         for task in p4.TASKS:
-            self.assertTrue(task["script"].startswith("scripts/p43"))
-            self.assertTrue(task["test"].startswith("tests/test_p43"))
+            self.assertTrue(task["script"].startswith(("scripts/p43", "scripts/p44")))
+            self.assertTrue(task["test"].startswith(("tests/test_p43", "tests/test_p44")))
             self.assertNotIn("bat_analysis", task["script"])
 
     def test_codex_env_scrubs_publishing_tokens(self):
@@ -49,10 +50,8 @@ class P4CadenceContracts(unittest.TestCase):
     def test_exhausted_preapproved_tasks_stops_for_human(self):
         with patch.object(p4, "already_blocked", return_value=None), \
              patch.object(p4, "task_needed", return_value=False), \
-             patch.object(p4, "replay_completed_protocol") as replay, \
              patch.object(p4, "block") as blocked:
             p4.run()
-        replay.assert_called_once_with()
         blocked.assert_called_once()
         self.assertIn("human scientific decision", blocked.call_args.args[0])
 
@@ -97,12 +96,13 @@ class P4CadenceContracts(unittest.TestCase):
         for task in p4.TASKS:
             expected = task["id"] + "_"
             self.assertIn(expected, source)
-            self.assertTrue(task["goal"].startswith(task["id"].replace("p43", "P4.3")))
+            self.assertTrue(task["goal"].startswith(
+                task["id"].replace("p43", "P4.3").replace("p44", "P4.4")))
 
     def test_finite_backlog_requires_human_before_detector_changes(self):
         import inspect
         source = inspect.getsource(p4.run)
-        self.assertIn("All P4.3k–P4.3q preapproved", source)
+        self.assertIn("All P4.3k–P4.4e preapproved", source)
         self.assertIn("human scientific decision", source)
 
     def test_next_task_uses_repository_dispatch_exactly_once(self):
@@ -189,7 +189,7 @@ class P4CadenceContracts(unittest.TestCase):
 
     def test_synthetic_repair_never_receives_real_project_instruction(self):
         import json
-        task = p4.TASKS[-1]
+        task = next(t for t in p4.TASKS if t["id"] == "p43q")
         prompts = []
         def clone(args, **kwargs):
             Path(args[-1]).mkdir()
@@ -224,14 +224,14 @@ class P4CadenceContracts(unittest.TestCase):
             self.assertNotIn("MUST be accepted", prompt)
             self.assertNotIn("Validate the project", prompt)
 
-    def test_completion_veto_prevents_successful_backlog_stop(self):
+    def test_exhausted_p44_does_not_replay_prior_science(self):
         with patch.object(p4, "already_blocked", return_value=None), \
              patch.object(p4, "task_needed", return_value=False), \
-             patch.object(p4, "replay_completed_protocol", side_effect=RuntimeError("veto")), \
+             patch.object(p4, "replay_completed_protocol") as replay, \
              patch.object(p4, "block") as stop:
-            with self.assertRaisesRegex(RuntimeError, "veto"):
-                p4.run()
-        stop.assert_not_called()
+            p4.run()
+        replay.assert_not_called()
+        stop.assert_called_once()
 
     def test_p43q_report_gate_requires_synthetic_security_fields(self):
         import json
@@ -246,15 +246,69 @@ class P4CadenceContracts(unittest.TestCase):
                     (output / "summary.json").write_text(json.dumps(summary))
                 return ""
             with patch.object(p4, "run_cmd", side_effect=execute):
-                report = p4.tests(Path(tmp), Path(sys.executable), p4.TASKS[-1], out)
+                report = p4.tests(Path(tmp), Path(sys.executable),
+                                  next(t for t in p4.TASKS if t["id"] == "p43q"), out)
                 self.assertEqual(report["synthetic_cases"], 11)
                 for index, key in enumerate(("human_annotations_opened", "external_project_opened",
                                              "review_modified", "scientific_evaluation_run")):
                     summary[key] = True
                     with self.assertRaisesRegex(ValueError, "source-only"):
-                        p4.tests(Path(tmp), Path(sys.executable), p4.TASKS[-1],
+                        p4.tests(Path(tmp), Path(sys.executable),
+                                 next(t for t in p4.TASKS if t["id"] == "p43q"),
                                  Path(tmp) / f"bad-{index}")
                     summary[key] = False
+
+    def test_p44_backlog_has_five_bounded_source_only_tasks(self):
+        next_tasks = [t for t in p4.TASKS if t["id"].startswith("p44")]
+        self.assertEqual([t["id"] for t in next_tasks],
+                         ["p44a", "p44b", "p44c", "p44d", "p44e"])
+        for task in next_tasks:
+            self.assertIn("synthetic_only=true", task["goal"])
+            self.assertIn("p3_opened=false", task["goal"])
+            self.assertIn("v4_modified=false", task["goal"])
+            self.assertIn("scientific_merge_authorized=false", task["goal"])
+        self.assertIn("no_chirp", next_tasks[2]["goal"])
+        self.assertIn("partial", next_tasks[2]["goal"])
+        self.assertIn("human approval", next_tasks[4]["goal"])
+
+    def test_p44_scientific_contract_rejects_real_or_modified_data(self):
+        import json
+        task = next(t for t in p4.TASKS if t["id"] == "p44a")
+        good = {
+            "status": "p44a_evidence_inventory_descriptive_only",
+            "synthetic_only": True, "p3_opened": False,
+            "v4_modified": False, "scientific_merge_authorized": False,
+            "review_modified": False, "real_wav_opened": False,
+            "original_annotations_opened": False,
+            "production_detector_imported_or_executed": False,
+            "scientific_evaluation_run": False,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def exec_fake(args, **kwargs):
+                if "--output" in args:
+                    dest = Path(args[args.index("--output") + 1])
+                    dest.mkdir()
+                    (dest / "summary.json").write_text(json.dumps(good), encoding="utf-8")
+                return ""
+            with patch.object(p4, "run_cmd", side_effect=exec_fake):
+                self.assertEqual(
+                    p4.tests(root, Path(sys.executable), task, root / "good")["status"],
+                    good["status"])
+                for i, field in enumerate(("review_modified", "real_wav_opened",
+                                            "original_annotations_opened",
+                                            "production_detector_imported_or_executed",
+                                            "scientific_evaluation_run")):
+                    good[field] = True
+                    with self.subTest(field=field), self.assertRaisesRegex(ValueError, "source-only"):
+                        p4.tests(root, Path(sys.executable), task, root / f"bad-{i}")
+                    good[field] = False
+
+    def test_p44_source_only_prompt_has_no_calibration_permission(self):
+        import inspect
+        source = inspect.getsource(p4.run)
+        self.assertIn("P4.4 prototypes are isolated shadow methods", source)
+        self.assertIn("NOT permission", source)
 
 
 if __name__ == "__main__":
