@@ -102,6 +102,39 @@ class P4CadenceContracts(unittest.TestCase):
         self.assertIn("All P4.3k–P4.3q preapproved", source)
         self.assertIn("human scientific decision", source)
 
+    def test_next_task_uses_repository_dispatch_exactly_once(self):
+        with patch.object(p4, "already_blocked", return_value=None), \
+             patch.object(p4, "task_needed", side_effect=lambda t: t["id"] == "p43p"), \
+             patch.object(p4, "request", return_value={}) as api, \
+             patch.dict(os.environ, {"GITHUB_RUN_ID": "12345"}):
+            p4.continue_bounded_backlog("p43o")
+        api.assert_called_once_with("POST", "/dispatches", {
+            "event_type": "p4-continue-safe",
+            "client_payload": {
+                "completed_task": "p43o",
+                "next_task": "p43p",
+                "origin_run": "12345",
+            },
+        })
+
+    def test_next_task_does_not_dispatch_when_blocked(self):
+        with patch.object(p4, "already_blocked", return_value={"html_url": "blocked"}), \
+             patch.object(p4, "request") as api, \
+             patch.object(p4, "task_needed") as needed:
+            p4.continue_bounded_backlog("p43o")
+        api.assert_not_called()
+        needed.assert_not_called()
+
+    def test_exhausted_chain_stops_without_another_dispatch(self):
+        with patch.object(p4, "already_blocked", return_value=None), \
+             patch.object(p4, "task_needed", return_value=False), \
+             patch.object(p4, "request") as api, \
+             patch.object(p4, "block") as stop:
+            p4.continue_bounded_backlog("p43q")
+        api.assert_not_called()
+        stop.assert_called_once()
+        self.assertIn("human scientific decision", stop.call_args.args[0])
+
     def test_scientific_report_gate_rejects_missing_fields(self):
         self.assertIn("p43k", p4.TASKS[0]["id"])
         self.assertIn("p43l", p4.TASKS[1]["id"])
