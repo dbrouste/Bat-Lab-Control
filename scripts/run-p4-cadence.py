@@ -511,7 +511,9 @@ def run():
             )
         if verdict["approved"] is not True:
             reason = re.sub(r"[\\r\\n\\t]+", " ", verdict["reason"]).strip()
-            reason = reason.replace(os.environ.get("GH_P4_CONTROL_TOKEN", ""), "<redacted>")
+            token = os.environ.get("GH_P4_CONTROL_TOKEN")
+            if token:
+                reason = reason.replace(token, "<redacted>")
             raise RuntimeError(
                 "Independent scientific reviewer vetoed P4 task: "
                 + reason[:700]
