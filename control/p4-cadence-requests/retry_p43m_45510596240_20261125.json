@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "start-bounded-p4-cadence",
+  "note": "One recovery attempt after run 45510596240 failed with inconsistent job state and unavailable logs (BlobNotFound), no artifacts. Resume P4.3m only after existing safety and state checks; do not repeat completed work, touch P3, V4 or annotations. Stop on repeated failure or scientific decision."
+}
