@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "start-bounded-p4-cadence",
+  "note": "One controlled retry of synthetic-only P4.3q after timeout issue 89; PR90 task-specific prompt passed controller safety tests. Stop on repeat timeout; preserve P3/V4/annotations and no scientific promotion."
+}
