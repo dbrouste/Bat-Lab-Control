@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "start-bounded-p4-cadence",
+  "note": "ONE diagnostic replay of synthetic-only P4.3q after reviewer reason logging PR92. Never bypass independent reviewer. Recreate blocker on scientific veto/invalid response; no P3/V4/annotation access. No more retries of same failure without diagnosis."
+}
