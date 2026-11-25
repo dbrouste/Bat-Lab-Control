@@ -174,7 +174,8 @@ def request(method, endpoint, payload=None):
         "Content-Type": "application/json",
     })
     with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read())
+        raw = resp.read()
+        return json.loads(raw) if raw else {}
 
 
 def already_blocked():
@@ -346,6 +347,34 @@ def push_and_merge(repo, task, base):
     return pr["html_url"]
 
 
+
+def continue_bounded_backlog(completed_task_id):
+    """On success only, queue exactly one next predeclared task.
+
+    repository_dispatch is a GitHub-supported workflow trigger even when
+    authenticated with the workflow GITHUB_TOKEN, unlike a normal push.
+    The same workflow concurrency group keeps the next job serialized.
+    """
+    if already_blocked():
+        return
+    next_task = next((x for x in TASKS if task_needed(x)), None)
+    if next_task is None:
+        block("All P4.3k–P4.3q preapproved read-only studies are complete. "
+              "A human scientific decision is required before a V4 detector variant "
+              "or independent benchmark. No further safe preapproved tasks.")
+        return
+    request("POST", "/dispatches", {
+        "event_type": "p4-continue-safe",
+        "client_payload": {
+            "completed_task": completed_task_id,
+            "next_task": next_task["id"],
+            "origin_run": os.environ["GITHUB_RUN_ID"],
+        },
+    })
+    print("P4_AUTONOMY_NEXT_QUEUED:", next_task["id"], flush=True)
+
+
+
 def run():
     existing = already_blocked()
     if existing:
@@ -450,6 +479,7 @@ def run():
             raise RuntimeError("Independent review modified files")
         url = push_and_merge(repo, task, base)
         print("P4_AUTONOMY_MERGED:", task["id"], url, flush=True)
+        continue_bounded_backlog(task["id"])
 
 
 if __name__ == "__main__":
