@@ -397,7 +397,7 @@ def require_approved_scientific_review(review):
             "no scientific publishing authorized"
         )
     if verdict["approved"] is not True:
-        reason = re.sub(r"[\\r\\n\\t]+", " ", verdict["reason"]).strip()
+        reason = re.sub(r"[\r\n\t]+", " ", verdict["reason"]).strip()
         token = os.environ.get("GH_P4_CONTROL_TOKEN")
         if token:
             reason = reason.replace(token, "<redacted>")
