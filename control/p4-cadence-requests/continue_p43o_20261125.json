@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "start-bounded-p4-cadence",
+  "note": "Resume autonomous P4 after validated P4.3n PR85, next preapproved task P4.3o. No P3/V4/annotation changes. Stop safely on scientific intervention or failed validation."
+}
