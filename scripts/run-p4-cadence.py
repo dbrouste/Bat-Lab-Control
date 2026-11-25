@@ -490,12 +490,32 @@ def run():
             "Do not edit files. Return ONLY JSON with keys approved (boolean) "
             "and reason (specific explanation).",
             work / "review.json", sandbox="read-only", timeout=360)
-        verdict = json.loads(review)
-        if (set(verdict) != {"approved", "reason"}
-                or verdict["approved"] is not True
-                or not isinstance(verdict["reason"], str)
-                or len(verdict["reason"]) < 25):
-            raise RuntimeError("Independent reviewer rejected or malformed decision")
+        # Preserve the independent scientific veto. Report its reason so
+        # the next intervention can address the specific concern, not retry
+        # blindly; never publish the whole untrusted Codex response.
+        try:
+            verdict = json.loads(review)
+        except (ValueError, TypeError) as exc:
+            raise RuntimeError(
+                "Independent reviewer returned malformed JSON; "
+                "no scientific publishing authorized"
+            ) from exc
+        if (not isinstance(verdict, dict)
+                or set(verdict) != {"approved", "reason"}
+                or type(verdict.get("approved")) is not bool
+                or not isinstance(verdict.get("reason"), str)
+                or len(verdict["reason"].strip()) < 25):
+            raise RuntimeError(
+                "Independent reviewer returned invalid verdict schema; "
+                "no scientific publishing authorized"
+            )
+        if verdict["approved"] is not True:
+            reason = re.sub(r"[\\r\\n\\t]+", " ", verdict["reason"]).strip()
+            reason = reason.replace(os.environ.get("GH_P4_CONTROL_TOKEN", ""), "<redacted>")
+            raise RuntimeError(
+                "Independent scientific reviewer vetoed P4 task: "
+                + reason[:700]
+            )
         assert_only_expected_new_files(repo, task, base)
         after = [(repo / f).read_bytes() for f in (task["script"], task["test"])]
         if before != after:
