@@ -307,6 +307,15 @@ def tests(repo, python, task, out_dir):
             or report.get("human_start_flags") != 12
             or report.get("review_modified") is not False):
         raise ValueError("Frozen case/sample identity contract violated")
+    if task["id"] == "p43q" and (
+            report.get("synthetic_only") is not True
+            or any(report.get(k) is not False for k in (
+                "human_annotations_opened", "original_annotations_opened",
+                "external_project_opened", "real_wav_opened", "review_modified",
+                "production_detector_imported_or_executed", "scientific_evaluation_run"))
+            or (report.get("synthetic_cases"), report.get("accepted_protocols"),
+                report.get("rejected_protocols")) != (11, 1, 10)):
+        raise ValueError("P4.3q source-only fixture contract missing or violated")
     return report
 
 
@@ -409,6 +418,43 @@ def require_approved_scientific_review(review):
 
 
 
+def replay_completed_protocol():
+    """Reverify merged P4.3q via the same cadence tests and independent veto.
+
+    No generation, Git mutation or publishing occurs on this completion path.
+    The finite-backlog stop is recorded only after successful verification.
+    """
+    root = Path(__file__).resolve().parents[1]
+    task = TASKS[-1]
+    py = Path(os.environ["BATLAB_REPO_PATH"]) / ".venv" / "Scripts" / "python.exe"
+    if not py.is_file():
+        raise RuntimeError("Runner laboratory Python not installed")
+    before = {name: (root / name).read_bytes() for name in (task["script"], task["test"])}
+    with tempfile.TemporaryDirectory(prefix="batlab-p43q-replay-") as tmp:
+        output = Path(tmp)
+        report = tests(root, py, task, output / "verification")
+        review = invoke_codex(root,
+            "Independently review scripts/p43q_benchmark_protocol.py and "
+            "tests/test_p43q_benchmark_protocol.py against the P4.3q task in "
+            "scripts/run-p4-cadence.py and issue #93's veto: absolutely no external "
+            "P4.3b project, human labels, real data or P3 may be opened. "
+            "Inspect source only; do not read external files, run network, edit "
+            "files or evaluate V4. Check partial-positive versus reviewed-no_chirp "
+            "semantics, group leakage, metrics, uncertainty and meaningful security "
+            "tests. Reject fabricated scientific results or weakened safeguards. "
+            "Return ONLY JSON with approved (boolean) and reason (specific explanation).",
+            output / "review.json", sandbox="read-only", timeout=360)
+        require_approved_scientific_review(review)
+        if before != {name: (root / name).read_bytes() for name in before}:
+            raise RuntimeError("Independent completion review modified files")
+        print("P4_AUTONOMY_VERIFIED: p43q " + json.dumps({
+            "run_id": os.environ.get("GITHUB_RUN_ID"), "status": report["status"],
+            "synthetic_cases": report["synthetic_cases"],
+            "accepted_protocols": report["accepted_protocols"],
+            "rejected_protocols": report["rejected_protocols"],
+            "independent_review": json.loads(review)}, sort_keys=True), flush=True)
+
+
 def run():
     existing = already_blocked()
     if existing:
@@ -416,6 +462,7 @@ def run():
         return
     task = next((x for x in TASKS if task_needed(x)), None)
     if task is None:
+        replay_completed_protocol()
         block("All P4.3k–P4.3q preapproved read-only studies are complete. "
               "A human scientific decision is required before a V4 detector variant "
               "or independent benchmark. No further safe preapproved tasks.")
@@ -501,11 +548,7 @@ def run():
                     "Do not change anything else, do not weaken or remove "
                     "scientific contracts, do not fabricate evidence, do not "
                     "access P3 or production detector. "
-                    "Synthetic unit tests alone are insufficient: the real "
-                    "P4.3b frozen calibration project is OUTSIDE the source "
-                    "checkout by design and MUST be accepted as --project. "
-                    "Allow --output in a new external reporting directory, "
-                    "validate frozen hashes and prevent path traversal. "
+                    + frozen_input_requirements +
                     "Keep the combined two files at or below 45000 bytes; "
                     "reuse existing helpers and remove duplication, not tests. "
                     "Fix the actual root cause and keep regression tests. "

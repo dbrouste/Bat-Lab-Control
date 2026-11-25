@@ -1,6 +1,7 @@
 """P4 scheduler safety contracts; source-only tests (no GitHub, Codex, WAV)."""
 import importlib.util
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,8 +49,10 @@ class P4CadenceContracts(unittest.TestCase):
     def test_exhausted_preapproved_tasks_stops_for_human(self):
         with patch.object(p4, "already_blocked", return_value=None), \
              patch.object(p4, "task_needed", return_value=False), \
+             patch.object(p4, "replay_completed_protocol") as replay, \
              patch.object(p4, "block") as blocked:
             p4.run()
+        replay.assert_called_once_with()
         blocked.assert_called_once()
         self.assertIn("human scientific decision", blocked.call_args.args[0])
 
@@ -59,7 +62,7 @@ class P4CadenceContracts(unittest.TestCase):
         self.assertIn("for attempt in range(3)", source)
         self.assertIn("P4_AUTONOMY_TEST_REPAIR", source)
         self.assertIn("assert_only_expected_new_files(repo, task, base)", source)
-        self.assertIn("P4.3b frozen calibration project is OUTSIDE", source)
+        self.assertEqual(source.count("+ frozen_input_requirements +"), 2)
 
     def test_real_calibration_project_not_confined_to_source_checkout(self):
         import inspect
@@ -183,6 +186,75 @@ class P4CadenceContracts(unittest.TestCase):
     def test_scientific_report_gate_rejects_missing_fields(self):
         self.assertIn("p43k", p4.TASKS[0]["id"])
         self.assertIn("p43l", p4.TASKS[1]["id"])
+
+    def test_synthetic_repair_never_receives_real_project_instruction(self):
+        import json
+        task = p4.TASKS[-1]
+        prompts = []
+        def clone(args, **kwargs):
+            Path(args[-1]).mkdir()
+        def invoke(repo, prompt, out, **kwargs):
+            prompts.append(prompt)
+            for name in (task["script"], task["test"]):
+                item = repo / name
+                item.parent.mkdir(exist_ok=True)
+                item.write_text("# synthetic fixture\n")
+            return json.dumps({"approved": True,
+                "reason": "Independent scientific checks approved source-only fixtures"})
+        with tempfile.TemporaryDirectory() as tmp:
+            py = Path(tmp) / ".venv/Scripts/python.exe"
+            py.parent.mkdir(parents=True)
+            py.touch()
+            with patch.dict(os.environ, {"BATLAB_REPO_PATH": tmp}), \
+                 patch.object(p4, "already_blocked", return_value=None), \
+                 patch.object(p4, "task_needed", side_effect=lambda t: t == task), \
+                 patch.object(p4, "run_cmd", side_effect=clone), \
+                 patch.object(p4, "git", side_effect=["base", "", ""]), \
+                 patch.object(p4, "invoke_codex", side_effect=invoke), \
+                 patch.object(p4, "assert_only_expected_new_files"), \
+                 patch.object(p4, "tests", side_effect=[RuntimeError("fixture failure"), {}]), \
+                 patch.object(p4, "push_and_merge", return_value="mock-pr"), \
+                 patch.object(p4, "continue_bounded_backlog"):
+                p4.run()
+        self.assertEqual(len(prompts), 3)
+        for prompt in prompts[:2]:
+            self.assertIn("strictly synthetic/source-only", prompt)
+            self.assertIn("Do not request --project", prompt)
+            self.assertNotIn("MUST accept", prompt)
+            self.assertNotIn("MUST be accepted", prompt)
+            self.assertNotIn("Validate the project", prompt)
+
+    def test_completion_veto_prevents_successful_backlog_stop(self):
+        with patch.object(p4, "already_blocked", return_value=None), \
+             patch.object(p4, "task_needed", return_value=False), \
+             patch.object(p4, "replay_completed_protocol", side_effect=RuntimeError("veto")), \
+             patch.object(p4, "block") as stop:
+            with self.assertRaisesRegex(RuntimeError, "veto"):
+                p4.run()
+        stop.assert_not_called()
+
+    def test_p43q_report_gate_requires_synthetic_security_fields(self):
+        import json
+        from scripts import p43q_benchmark_protocol as q
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "attempt"
+            summary = q.analyze()[0]
+            def execute(args, **kwargs):
+                if "--output" in args:
+                    output = Path(args[args.index("--output") + 1])
+                    output.mkdir()
+                    (output / "summary.json").write_text(json.dumps(summary))
+                return ""
+            with patch.object(p4, "run_cmd", side_effect=execute):
+                report = p4.tests(Path(tmp), Path(sys.executable), p4.TASKS[-1], out)
+                self.assertEqual(report["synthetic_cases"], 11)
+                for index, key in enumerate(("human_annotations_opened", "external_project_opened",
+                                             "review_modified", "scientific_evaluation_run")):
+                    summary[key] = True
+                    with self.assertRaisesRegex(ValueError, "source-only"):
+                        p4.tests(Path(tmp), Path(sys.executable), p4.TASKS[-1],
+                                 Path(tmp) / f"bad-{index}")
+                    summary[key] = False
 
 
 if __name__ == "__main__":
