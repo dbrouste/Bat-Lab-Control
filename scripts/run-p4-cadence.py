@@ -401,12 +401,10 @@ def run():
         # Clone --local sometimes replaces origin with a local repo path.
         git(repo, "remote", "set-url", "origin",
             "https://github.com/" + OWNER_REPO + ".git")
-        prompt = (
-            "Implement exactly one constrained SCIENTIFIC READ-ONLY research task "
-            "inside this private controller source clone. You may CREATE only "
-            f"{task['script']} and {task['test']}; do not edit anything else. "
-            "During Codex development do not access files outside this source checkout, "
-            "do not run git/network, do not install packages, never alter P3 or V4. "
+        # Distinguish the frozen real-calibration task from subsequent
+        # synthetic-only tasks. The old generic prompt erroneously told
+        # synthetic P4.3q to validate external P4.3b WAV/manifest files.
+        frozen_input_requirements = (
             "At runtime the read-only diagnostic MUST accept the frozen P4.3b "
             "calibration --project path OUTSIDE the source checkout and write "
             "--output to a NEW external report directory. Validate the project "
@@ -414,6 +412,20 @@ def run():
             "unsafe path traversal, but NEVER restrict the approved calibration "
             "project to be inside the code checkout. Do not forge summary "
             "fields: validate sample membership/hashes through existing helpers. "
+            "Validate the project with existing helpers. "
+            if task["id"] == "p43k" else
+            "This task is strictly synthetic/source-only: NEVER open the frozen "
+            "P4.3b calibration project, real WAV, human labels, or external "
+            "datasets. Do not request --project. Generate only reproducible "
+            "synthetic cases and use --output for generated reports. "
+        )
+        prompt = (
+            "Implement exactly one constrained SCIENTIFIC READ-ONLY research task "
+            "inside this private controller source clone. You may CREATE only "
+            f"{task['script']} and {task['test']}; do not edit anything else. "
+            "During Codex development do not access files outside this source checkout, "
+            "do not run git/network, do not install packages, never alter P3 or V4. "
+            + frozen_input_requirements +
             "The work must be a genuine diagnostic, not stub data or placeholders. "
             "Run as a module from the cloned controller source and import only "
             "portable available libraries; provide synthetic data factories, "
@@ -421,7 +433,18 @@ def run():
             "Keep the combined two files at or below 45000 bytes. "
             "Respect fixed seeds and expose important limits. "
             "TASK: " + task["goal"])
-        invoke_codex(repo, prompt, work / "dev.txt", timeout=900)
+        print("P4_AUTONOMY_CODEX_STARTED:", task["id"],
+              "timeout_seconds=900", flush=True)
+        try:
+            invoke_codex(repo, prompt, work / "dev.txt", timeout=900)
+        except subprocess.TimeoutExpired as exc:
+            # Explicit stage/task diagnostics; no infinite retry, no bypass
+            # of independent review, scope checks, or scientific gates.
+            raise RuntimeError(
+                f"Codex initial generation timeout for {task['id']} "
+                f"after {exc.timeout}s; inspect runner Codex availability "
+                "and task-scoped prompt; no scientific files published"
+            ) from exc
         # One initial test and at most two *same-scope* repair attempts.
         # Never auto-repair a security/file-scope violation or reviewer veto.
         for attempt in range(3):
