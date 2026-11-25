@@ -262,13 +262,13 @@ class P4CadenceContracts(unittest.TestCase):
                     (output / "summary.json").write_text(json.dumps(summary))
                 return ""
             with patch.object(p4, "run_cmd", side_effect=execute):
-                report = p4.tests(Path(tmp), Path(sys.executable), p4.TASKS[-1], out)
+                report = p4.tests(Path(tmp), Path(sys.executable), next(t for t in p4.TASKS if t["id"] == "p43q"), out)
                 self.assertEqual(report["synthetic_cases"], 11)
                 for index, key in enumerate(("human_annotations_opened", "external_project_opened",
                                              "review_modified", "scientific_evaluation_run")):
                     summary[key] = True
                     with self.assertRaisesRegex(ValueError, "source-only"):
-                        p4.tests(Path(tmp), Path(sys.executable), p4.TASKS[-1],
+                        p4.tests(Path(tmp), Path(sys.executable), next(t for t in p4.TASKS if t["id"] == "p43q"),
                                  Path(tmp) / f"bad-{index}")
                     summary[key] = False
 
