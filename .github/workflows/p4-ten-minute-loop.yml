@@ -5,6 +5,8 @@ on:
     # GitHub cron UTC: every 10 minutes, actual start may be delayed.
     - cron: '*/10 * * * *'
   workflow_dispatch:
+  repository_dispatch:
+    types: [p4-continue-safe]
   push:
     branches: [main]
     paths:
