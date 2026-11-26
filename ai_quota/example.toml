@@ -1,0 +1,13 @@
+[policy]
+reserve_percent = 20
+max_snapshot_age = 120
+required_windows = ["short", "weekly"]
+
+[projects.bat_lab]
+max_sessions_24h = 24
+min_interval_seconds = 600
+priority = 1
+
+[projects.other_project]
+max_sessions_24h = 8
+min_interval_seconds = 1200

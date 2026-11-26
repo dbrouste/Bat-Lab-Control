@@ -60,7 +60,13 @@ Donne les chemins de fichiers, un diagnostic concret et une proposition de tests
 Ne divulgue aucune information de configuration locale, identifiant ou chemin personnel.
 '@
             $review = Join-Path $ReportDir 'codex-review.md'
-            $prompt | & codex exec --sandbox read-only --output-last-message $review -
+            $prompt | & $python -B (Join-Path $PSScriptRoot 'guarded-codex.py') --sandbox read-only --output $review
+            if ($LASTEXITCODE -eq 75) {
+                $report.status = 'WAITING_FOR_QUOTA'
+                $code = 0
+                $global:LASTEXITCODE = 0
+                return
+            }
             if ($LASTEXITCODE -ne 0) { throw "Codex review failed ($LASTEXITCODE)" }
             if (-not (Test-Path -LiteralPath $review)) { throw 'Codex n a pas produit de rapport' }
             $report.reports += 'codex-review.md'
