@@ -21,7 +21,10 @@ job condition omit `fix/quota-overdrive-107`. This change adds that branch,
 manual dispatch, and explicit validation of the configured laboratory Python.
 The fork/same-repository guard, read-only token, detached checkout credentials,
 10-minute job timeout, laboratory concurrency group and all existing test
-commands remain. No other workflow is modified.
+commands remain. Seven controller workflows already forwarding quota mode also
+receive one environment mapping for the trusted OVERDRIVE expiry. These are the
+admission entry points; their triggers, schedules, commands and safety gates
+remain unchanged. Unrelated scientific workflows are not modified.
 
 The tests retain all existing assertions, but Windows execution does not prove
 cross-platform equivalence with Linux. No test is removed, skipped or disabled.
@@ -47,12 +50,18 @@ laboratory concurrency group. Do not repeatedly dispatch or re-run queued jobs.
   are unavailable through this connector. Browser access was denied by automatic
   approval review, and no Desktop Commander device is connected. No listener or
   worker was visible through the permitted process query; CIM/service queries
-  were denied. Consequently current Online/Idle status is **unconfirmed**.
+  were denied. This initially left current Online/Idle status **unconfirmed**.
   The configured laboratory `.venv/Scripts/python.exe` does exist locally.
+- The subsequent branch push triggered
+  [run 45893274766](https://github.com/dbrouste/Bat-Lab-Control/actions/runs/45893274766),
+  job `140160897151`, on `NUCBOX_K8`, ID `21`, with all four expected labels.
+  Its complete logs show 144 passing tests (61 + 22 + 23 + 34 + 4), proving actual
+  runner availability on revision `0fe7e3de167f79936601a4a405e86c9e397f9dde`.
+  The repository-variable mapping then requires a new run on its own revision.
 
 ## Deterministic OVERDRIVE contracts
 
-`ai_quota.test_overdrive` adds 18 tests, included in
+`ai_quota.test_overdrive` adds 19 tests, included in
 `scripts/run-control-tests.py`. All quota observations and worker effects are
 synthetic; SQLite databases and TOML policies are temporary. Session tests reject
 any attempt to call the live telemetry collector.
@@ -88,12 +97,12 @@ Executed on Windows with Python 3.13, `-B`, `PYTHONUTF8=1`,
 
 | Command/suite | Result |
 | --- | --- |
-| `python -B scripts/run-control-tests.py`: quota/provider/telemetry/runtime/OVERDRIVE | 61 passed |
+| `python -B scripts/run-control-tests.py`: quota/provider/telemetry/runtime/OVERDRIVE | 62 passed |
 | Same command: request queue | 22 passed |
 | `python -B -m unittest discover -s tests -p test_p4_cadence.py -v` | 23 passed |
 | `python -B -m unittest discover -s tests -p test_autonomy_controller.py -v` | 34 passed, with test-process Git configuration isolation below |
 | `python -B -m unittest discover -s tests -p test_autonomy_timeout_recovery.py -v` | 4 passed |
-| Total | **144 passed, zero skipped** |
+| Total | **145 passed, zero skipped** |
 
 The initial autonomy-controller invocation had 7 setup errors, all from Git:
 `missing config value GIT_CONFIG_VALUE_0`. The application injects Git configuration
@@ -110,30 +119,29 @@ The YAML and both embedded PowerShell blocks parse successfully; `git diff
 ## Remaining integration and merge gates
 
 **Not ready for merge until the exact PR revision has successful runner logs.**
-Verify runner Online/Idle using repository Settings → Actions → Runners or an
-authorized runner-administration API. Once available, let the already-triggered
-test run proceed and inspect every step; do not start scientific controllers.
-Do not restart the runner from this restricted workspace: its service/log state
-lives outside the writable project boundary.
+The first run proves runner availability. Require a successful run on the final
+PR revision after the mapping change, and inspect every step; do not start
+scientific controllers. There is no need to restart the runner.
 
-There is a separate integration gap in the existing OVERDRIVE implementation:
+The review found and corrected a separate integration gap in OVERDRIVE:
 GitHub repository variables are not automatically process environment variables.
-None of the current production controller workflows forwards
-`vars.BATLAB_QUOTA_OVERDRIVE_UNTIL` to its AI admission process. The deterministic
-tests prove the environment-variable path, not end-to-end repository-variable
-activation. A proposed follow-up on this same branch is to add the following env
-mapping specifically to controller steps that call `ai_quota.runtime` and test
-that mapping before claiming the repository-variable activation requirement:
+The original production controller workflows did not forward
+`vars.BATLAB_QUOTA_OVERDRIVE_UNTIL` to their AI admission processes. All seven
+entry points forwarding `BATLAB_QUOTA_MODE` now forward the expiry in the same env
+scope, with a regression contract checking those entry points. The mapping is:
 
 ```yaml
 BATLAB_QUOTA_OVERDRIVE_UNTIL: ${{ vars.BATLAB_QUOTA_OVERDRIVE_UNTIL }}
 ```
 
-That controller-workflow change is intentionally not bundled into this CI-only
-issue. Adding the mapping must not set a future value, enable AI, trigger P4.4e,
-weaken quota checks or change scheduling. An absent variable remains off with the
-empty-value fix above. The controllers currently running on main would require
-the merged runtime as well as this mapping.
+No future value was set, no controller was dispatched, and no AI or P4.4e was
+started. An absent variable remains off with the empty-value fix. The tests
+verify source wiring and runtime activation/expiry with synthetic values; they
+deliberately do not exercise a live AI call under an activated repository
+variable. Main needs the merged runtime and mapping before that operator control
+can be used. Clearing the variable affects subsequent jobs; an already running
+job retains its inherited expiry, checked before every admitted turn. Use a
+short, explicit expiry for bounded activation.
 
 Main's branch metadata reports `protected: false` and no required status contexts.
 Ruleset inspection returned 403 (feature unavailable for this private repository).

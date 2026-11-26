@@ -22,6 +22,12 @@ on:
       - 'scripts/run-p4-cadence.py'
       - '.github/workflows/quota-queue-contracts.yml'
       - '.github/workflows/chat-command.yml'
+      - '.github/workflows/autonomous.yml'
+      - '.github/workflows/autonomy-campaign.yml'
+      - '.github/workflows/autonomy-resume-two.yml'
+      - '.github/workflows/lab-control.yml'
+      - '.github/workflows/p4-ten-minute-loop.yml'
+      - '.github/workflows/resume-three.yml'
 
 permissions:
   contents: read

@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -178,6 +179,23 @@ class OverdriveConfigurationTests(unittest.TestCase):
                 (data["parameters"] if target == "parameters" else data)[key] = NOW + 3600
                 with self.subTest(key=key, target=target), self.assertRaises(ValueError):
                     validate(json.dumps(data))
+
+    def test_actions_controllers_forward_the_trusted_repository_variable(self):
+        workflows = Path(__file__).resolve().parents[1] / '.github/workflows'
+        # Every entry point that forwards the quota mode must also forward the
+        # expiry in that same env scope. No repository variable is activated here.
+        expected = {'autonomous.yml', 'autonomy-campaign.yml', 'autonomy-resume-two.yml',
+                    'chat-command.yml', 'lab-control.yml', 'p4-ten-minute-loop.yml', 'resume-three.yml'}
+        found = set()
+        for workflow in workflows.glob('*.yml'):
+            text = workflow.read_text(encoding='utf-8')
+            mode = re.search(r'^( +)BATLAB_QUOTA_MODE: \$\{\{ vars.BATLAB_QUOTA_MODE \}\}$', text, re.M)
+            if mode:
+                found.add(workflow.name)
+                with self.subTest(workflow=workflow.name):
+                    mapping = mode[1] + 'BATLAB_QUOTA_OVERDRIVE_UNTIL: ${{ vars.BATLAB_QUOTA_OVERDRIVE_UNTIL }}'
+                    self.assertIn(mode[0] + '\n' + mapping, text)
+        self.assertEqual(found, expected)
 
 
 class OverdriveSessionTests(unittest.TestCase):
