@@ -1,0 +1,8 @@
+{
+  "schema_version": 2,
+  "request_id": "control-plane-validation-20261126",
+  "idempotency_key": "control-plane-validation-20261126",
+  "task": "control-tests",
+  "parameters": {},
+  "observation": false
+}

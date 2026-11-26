@@ -7,7 +7,10 @@ import time
 import tomllib
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+
+
+def number(value):
+    return type(value) in (int, float) and math.isfinite(value)
 
 
 @dataclass(frozen=True)
@@ -36,6 +39,7 @@ class Decision:
 class Project:
     max_sessions_24h: int
     min_interval_seconds: int = 600
+    priority: int = 0
 
 
 @dataclass(frozen=True)
@@ -46,19 +50,23 @@ class Policy:
     projects: dict[str, Project]
 
     def __post_init__(self):
-        if not (0 <= self.reserve_percent < 100):
+        if not number(self.reserve_percent) or not (0 <= self.reserve_percent < 100):
             raise ValueError("reserve_percent must be in [0, 100)")
         if type(self.max_snapshot_age) is not int or self.max_snapshot_age <= 0:
             raise ValueError("invalid snapshot age")
-        if not self.required_windows or len(set(self.required_windows)) != len(self.required_windows):
+        if (not isinstance(self.required_windows, (tuple, list)) or not self.required_windows
+                or any(type(w) is not str or not w for w in self.required_windows)
+                or len(set(self.required_windows)) != len(self.required_windows)):
             raise ValueError("required windows must be unique and nonempty")
-        if not self.projects:
+        if not isinstance(self.projects, dict) or not self.projects:
             raise ValueError("configure at least one project")
         for name, p in self.projects.items():
-            if not name or type(p.max_sessions_24h) is not int or p.max_sessions_24h < 1:
+            if type(name) is not str or not name or not isinstance(p, Project) or type(p.max_sessions_24h) is not int or p.max_sessions_24h < 1:
                 raise ValueError("invalid project budget")
             if type(p.min_interval_seconds) is not int or p.min_interval_seconds < 600:
                 raise ValueError("minimum interval is 600 seconds")
+            if type(p.priority) is not int or p.priority not in (0, 1, 2):
+                raise ValueError("invalid project priority")
 
     @classmethod
     def from_toml(cls, path):
@@ -71,13 +79,17 @@ class Policy:
 
 def decide(policy: Policy, snapshot: Snapshot | None, now: float) -> Decision:
     """Pure policy, independent of storage, provider and project."""
-    if snapshot is None or not math.isfinite(snapshot.observed_at) or not 0 <= now - snapshot.observed_at <= policy.max_snapshot_age:
+    if not number(now) or not isinstance(snapshot, Snapshot) or not number(snapshot.observed_at) or not 0 <= now - snapshot.observed_at <= policy.max_snapshot_age:
         return Decision(False, "UNKNOWN", "missing, future or stale quota telemetry")
+    if not isinstance(snapshot.windows, (tuple, list)) or any(
+            not isinstance(w, Window) or type(w.name) is not str or not w.name
+            for w in snapshot.windows):
+        return Decision(False, "UNKNOWN", "invalid quota windows")
     names = [w.name for w in snapshot.windows]
     if len(set(names)) != len(names) or not set(policy.required_windows) <= set(names):
         return Decision(False, "UNKNOWN", "missing or duplicate quota windows")
     for w in snapshot.windows:
-        if not math.isfinite(w.remaining_percent) or not 0 <= w.remaining_percent <= 100 or not math.isfinite(w.resets_at):
+        if not number(w.remaining_percent) or not 0 <= w.remaining_percent <= 100 or not number(w.resets_at):
             return Decision(False, "UNKNOWN", "invalid quota telemetry")
         if w.resets_at <= now:
             return Decision(False, "UNKNOWN", "renewal must be observed, not assumed")
@@ -110,6 +122,12 @@ class Manager:
             db.execute("""CREATE TABLE IF NOT EXISTS events (
                 at REAL NOT NULL, project TEXT NOT NULL, task TEXT NOT NULL,
                 mode TEXT NOT NULL, reason TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS observations (
+                at REAL NOT NULL, name TEXT NOT NULL, remaining REAL, resets REAL,
+                PRIMARY KEY(at, name))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS decision_counts (
+                project TEXT, task TEXT, mode TEXT, reason TEXT, count INTEGER NOT NULL,
+                PRIMARY KEY(project, task, mode, reason))""")
 
     @contextmanager
     def _transaction(self):
@@ -129,15 +147,25 @@ class Manager:
                 observation: bool = True, now: float | None = None) -> Decision:
         """Priority: 0 routine, 1 important, 2 critical. No implicit bypass."""
         now = time.time() if now is None else now
-        if not math.isfinite(now) or not task or priority not in (0, 1, 2):
+        if (not number(now) or type(task) is not str or not task
+                or type(priority) is not int or priority not in (0, 1, 2)
+                or type(necessary) is not bool or type(observation) is not bool):
             raise ValueError("invalid request")
         if project not in self.policy.projects:
             raise ValueError("unconfigured project")
         p = self.policy.projects[project]
+        priority = max(priority, p.priority)
         with self._transaction() as db:
             def record(d):
-                db.execute("INSERT INTO events VALUES (?,?,?,?,?)",
-                           (now, project, task, d.mode, d.reason))
+                db.execute("""INSERT INTO decision_counts VALUES (?,?,?,?,1)
+                    ON CONFLICT(project,task,mode,reason) DO UPDATE SET count=count+1""",
+                           (project, task, d.mode, d.reason))
+                # Coalesce repeated unchanged denials within one scheduler tick.
+                previous = db.execute("SELECT at,mode,reason FROM events WHERE project=? AND task=? ORDER BY at DESC LIMIT 1",
+                                      (project, task)).fetchone()
+                if previous is None or previous[1:] != (d.mode, d.reason) or now - previous[0] >= 600:
+                    db.execute("INSERT INTO events VALUES (?,?,?,?,?)",
+                               (now, project, task, d.mode, d.reason))
                 return d
             if not necessary:
                 return record(Decision(False, "LOCAL_ONLY", "no AI necessary"))
@@ -187,13 +215,26 @@ class Manager:
             raise ValueError("invalid outcome")
         if tokens is not None and (type(tokens) is not int or tokens < 0):
             raise ValueError("invalid token count")
-        if not math.isfinite(now):
+        if not number(now):
             raise ValueError("invalid time")
         with self._transaction() as db:
             changed = db.execute("UPDATE sessions SET finished=?, outcome=?, tokens=? WHERE id=? AND finished IS NULL AND started<=?",
                                  (now, outcome, tokens, reservation, now)).rowcount
             if changed != 1:
                 raise ValueError("unknown, already finished, or invalid reservation")
+
+    def record_snapshot(self, snapshot):
+        """Persist normalized quota fields only, never account IDs or raw RPC."""
+        now = time.time()
+        valid = decide(self.policy, snapshot, now).mode != "UNKNOWN"
+        with self._transaction() as db:
+            db.execute("DELETE FROM observations WHERE at<?", (now - 90 * 86400,))
+            if not valid:
+                db.execute("INSERT OR IGNORE INTO observations VALUES (?,?,NULL,NULL)", (now, "UNKNOWN"))
+            else:
+                db.executemany("INSERT OR IGNORE INTO observations VALUES (?,?,?,?)",
+                               [(snapshot.observed_at, w.name, w.remaining_percent, w.resets_at)
+                                for w in snapshot.windows])
 
     def summary(self):
         with self._transaction() as db:
@@ -203,4 +244,6 @@ class Manager:
                 "sessions_with_token_data": db.execute("SELECT COUNT(tokens) FROM sessions").fetchone()[0],
                 "active": db.execute("SELECT COUNT(*) FROM sessions WHERE finished IS NULL").fetchone()[0],
                 "decisions": dict(db.execute("SELECT reason, COUNT(*) FROM events GROUP BY reason")),
+                "quota_observations": db.execute("SELECT COUNT(DISTINCT at) FROM observations").fetchone()[0],
+                "avoided_ai_calls": db.execute("SELECT COALESCE(SUM(count),0) FROM decision_counts WHERE reason!='reserved' AND mode!='LOCAL_ONLY'").fetchone()[0],
             }

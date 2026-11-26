@@ -12,6 +12,10 @@ on:
     paths:
       - 'control/p4-cadence-requests/*.json'
 
+env:
+  BATLAB_CONTROL_STATE_DIR: ${{ vars.BATLAB_CONTROL_STATE_DIR }}
+  BATLAB_QUOTA_MODE: ${{ vars.BATLAB_QUOTA_MODE }}
+
 permissions:
   contents: write
   pull-requests: write

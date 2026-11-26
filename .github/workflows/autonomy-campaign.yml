@@ -13,6 +13,10 @@ on:
         default: false
         required: true
 
+env:
+  BATLAB_CONTROL_STATE_DIR: ${{ vars.BATLAB_CONTROL_STATE_DIR }}
+  BATLAB_QUOTA_MODE: ${{ vars.BATLAB_QUOTA_MODE }}
+
 permissions:
   contents: read
 

@@ -81,5 +81,24 @@ class EngineTests(unittest.TestCase):
         p=Policy.from_toml(Path(__file__).with_name("example.toml"))
         self.assertEqual(p.reserve_percent,20)
 
+    def test_malformed_python_inputs_fail_closed(self):
+        for snap in (Snapshot("now", ()), Snapshot(NOW, None),
+                     Snapshot(NOW, (None,)), snapshot(short=True), snapshot(short="100")):
+            self.assertEqual(decide(POLICY, snap, NOW).mode, "UNKNOWN")
+        self.assertEqual(decide(POLICY, snapshot(), float("nan")).mode, "UNKNOWN")
+        for priority in (True, "1", -1, 3):
+            with self.assertRaises(ValueError):
+                self.acquire(priority=priority)
+
+    def test_project_priority_and_avoided_call_accounting(self):
+        policy = Policy(20, 120, ("short", "weekly"), {"a": Project(2, priority=1)})
+        m = Manager(self.path, policy)
+        for _ in range(3):
+            d = m.acquire("a", "test", snapshot(short=35), necessary=True, observation=True, now=NOW)
+            self.assertEqual(d.reason, "observation: would admit")
+        self.assertEqual(m.summary()["avoided_ai_calls"], 3)
+        self.assertEqual(m.summary()["decisions"]["observation: would admit"], 1)
+        self.assertEqual(m.summary()["active"], 0)
+
 if __name__ == "__main__":
     unittest.main()

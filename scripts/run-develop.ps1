@@ -62,7 +62,14 @@ Ne pas faire de git commit, git push, install, ni appel reseau.
 Documenter dans le message final les tests ajoutes et les ecarts observes.
 '@
         $review = Join-Path $ReportDir 'codex-development.md'
-        $prompt | & codex exec --sandbox workspace-write --output-last-message $review -
+        $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+        $prompt | & $python -B (Join-Path $PSScriptRoot 'guarded-codex.py') --sandbox workspace-write --output $review
+        if ($LASTEXITCODE -eq 75) {
+            $state.status = 'WAITING_FOR_QUOTA'
+            $exitCode = 0
+            $global:LASTEXITCODE = 0
+            return
+        }
         if ($LASTEXITCODE -ne 0) { throw "Codex failed with exit code $LASTEXITCODE" }
 
         [string[]]$modified = @(& git diff --name-only --diff-filter=ACMRT HEAD)

@@ -21,6 +21,9 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ai_quota.runtime import admission, QuotaDeferred
+
 TARGET = "dbrouste/Bat-Chirp-Laboratory"
 TARGET_BRANCH = "develop"
 MAX_CYCLES = 5
@@ -331,11 +334,14 @@ def api(token: str, method: str, route: str, payload: dict | None = None) -> dic
 
 
 def codex(repo: Path, prompt: str, output: Path, sandbox: str, timeout: int) -> str:
+    if len(prompt) > 12000:
+        raise ValueError("AI prompt exceeds bounded context")
     cli = shutil.which("codex")
     if not cli:
         raise RuntimeError("Codex CLI unavailable to the runner account")
-    command([cli, "exec", "--sandbox", sandbox, "--output-last-message", str(output), "-"],
-            cwd=repo, env=safe_env(), input_text=prompt, timeout=timeout)
+    with admission("maintenance-" + sandbox):
+        command([cli, "exec", "--sandbox", sandbox, "--output-last-message", str(output), "-"],
+                cwd=repo, env=safe_env(), input_text=prompt, timeout=timeout)
     return output.read_text(encoding="utf-8-sig").strip()
 
 
@@ -647,6 +653,8 @@ alternative task or report no safe work.""", cycle_dir, record, rejected_goals)
                 report["status"] = "max_cycles_reached"
         if report["status"] == "running":
             report["status"] = "completed"
+    except QuotaDeferred:
+        report["status"] = "WAITING_FOR_QUOTA"
     finally:
         report["finished_utc"] = datetime.now(timezone.utc).isoformat()
         report["merged_cycles"] = sum(
@@ -664,13 +672,15 @@ alternative task or report no safe work.""", cycle_dir, record, rejected_goals)
                     f.write(f"- Cycle {item['cycle']}: {item['status']} "
                             f"{item.get('pr', '')} {item.get('error', '')[:250]}\n")
     return 0 if report["status"] in (
-        "completed", "max_cycles_reached", "partial_success", "time_budget_exhausted"
+        "completed", "max_cycles_reached", "partial_success", "time_budget_exhausted", "WAITING_FOR_QUOTA"
     ) else 1
 
 
 if __name__ == "__main__":
     try:
         sys.exit(run())
+    except QuotaDeferred:
+        sys.exit(0)
     except Exception as exc:
         print("AUTONOMY_FATAL:", str(exc), file=sys.stderr)
         sys.exit(1)

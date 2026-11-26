@@ -15,11 +15,15 @@ on:
           - codex-review
           - codex-develop
 
+env:
+  BATLAB_CONTROL_STATE_DIR: ${{ vars.BATLAB_CONTROL_STATE_DIR }}
+  BATLAB_QUOTA_MODE: ${{ vars.BATLAB_QUOTA_MODE }}
+
 permissions:
   contents: read
 
 concurrency:
-  group: batlab-agent-control
+  group: batlab-autonomous-maintenance
   cancel-in-progress: false
 
 jobs:

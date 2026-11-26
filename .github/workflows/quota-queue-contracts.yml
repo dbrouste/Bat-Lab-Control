@@ -1,0 +1,43 @@
+name: Quota and request queue contracts
+
+on:
+  push:
+    branches: [feat/quota-engine]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'ai_quota/**'
+      - 'control_queue/**'
+      - 'control/request.schema.json'
+      - 'control/legacy-requests.json'
+      - 'tests/test_control_queue.py'
+      - 'scripts/run-requests.py'
+      - 'scripts/run-control-tests.py'
+      - 'scripts/guarded-codex.py'
+      - 'scripts/run-agent.ps1'
+      - 'scripts/run-develop.ps1'
+      - 'scripts/run-autonomous.py'
+      - 'scripts/run-p4-cadence.py'
+      - '.github/workflows/quota-queue-contracts.yml'
+      - '.github/workflows/chat-command.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  deterministic:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -B scripts/run-control-tests.py
+      - run: python -B -m unittest discover -s tests -p test_p4_cadence.py -v
+      - run: python -B -m unittest discover -s tests -p test_autonomy_controller.py -v
