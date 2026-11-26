@@ -1,11 +1,14 @@
 """P4 scheduler safety contracts; source-only tests (no GitHub, Codex, WAV)."""
 import importlib.util
+import json
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from unittest.mock import Mock
+from types import SimpleNamespace
 
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "scripts" / "run-p4-cadence.py"
@@ -18,11 +21,11 @@ class P4CadenceContracts(unittest.TestCase):
     def test_tasks_are_finite_predeclared_and_nonproduction(self):
         self.assertEqual([t["id"] for t in p4.TASKS],
                          ["p43k", "p43l", "p43m", "p43n", "p43o", "p43p", "p43q",
-                          "p44a", "p44b", "p44c", "p44d", "p44e"])
-        self.assertEqual(len({t["script"] for t in p4.TASKS}), 12)
+                          "p44a", "p44b", "p44c", "p44d", "p44e", "p45a"])
+        self.assertEqual(len({t["script"] for t in p4.TASKS}), 13)
         for task in p4.TASKS:
-            self.assertTrue(task["script"].startswith(("scripts/p43", "scripts/p44")))
-            self.assertTrue(task["test"].startswith(("tests/test_p43", "tests/test_p44")))
+            self.assertTrue(task["script"].startswith(("scripts/p43", "scripts/p44", "scripts/p45a_")))
+            self.assertTrue(task["test"].startswith(("tests/test_p43", "tests/test_p44", "tests/test_p45a_")))
             self.assertNotIn("bat_analysis", task["script"])
 
     def test_codex_env_scrubs_publishing_tokens(self):
@@ -53,7 +56,7 @@ class P4CadenceContracts(unittest.TestCase):
              patch.object(p4, "replay_completed_protocol") as replay, \
              patch.object(p4, "block") as blocked:
             p4.run()
-        replay.assert_called_once_with()
+        replay.assert_not_called()
         blocked.assert_called_once()
         self.assertIn("human scientific decision", blocked.call_args.args[0])
 
@@ -98,7 +101,7 @@ class P4CadenceContracts(unittest.TestCase):
         for task in p4.TASKS:
             expected = task["id"] + "_"
             self.assertIn(expected, source)
-            self.assertTrue(task["goal"].startswith(task["id"].replace("p43", "P4.3").replace("p44", "P4.4")))
+            self.assertTrue(task["goal"].startswith(task["id"].replace("p43", "P4.3").replace("p44", "P4.4").replace("p45", "P4.5")))
 
     def test_finite_backlog_requires_human_before_detector_changes(self):
         import inspect
@@ -185,7 +188,7 @@ class P4CadenceContracts(unittest.TestCase):
         self.assertIsNone(result)
 
     def test_p44_predeclared_tasks_have_no_production_or_test_access(self):
-        for task in p4.TASKS[7:]:
+        for task in p4.TASKS[7:12]:
             self.assertTrue(task["id"].startswith("p44"))
             self.assertIn("p3_opened=false", task["goal"])
             self.assertIn("v4_modified=false", task["goal"])
@@ -205,7 +208,7 @@ class P4CadenceContracts(unittest.TestCase):
 
     def test_synthetic_repair_never_receives_real_project_instruction(self):
         import json
-        task = p4.TASKS[-1]
+        task = next(t for t in p4.TASKS if t["id"] == "p44e")
         prompts = []
         def clone(args, **kwargs):
             Path(args[-1]).mkdir()
@@ -240,14 +243,14 @@ class P4CadenceContracts(unittest.TestCase):
             self.assertNotIn("MUST be accepted", prompt)
             self.assertNotIn("Validate the project", prompt)
 
-    def test_completion_veto_prevents_successful_backlog_stop(self):
+    def test_exhausted_backlog_never_replays_a_previous_benchmark(self):
         with patch.object(p4, "already_blocked", return_value=None), \
              patch.object(p4, "task_needed", return_value=False), \
-             patch.object(p4, "replay_completed_protocol", side_effect=RuntimeError("veto")), \
+             patch.object(p4, "replay_completed_protocol") as replay, \
              patch.object(p4, "block") as stop:
-            with self.assertRaisesRegex(RuntimeError, "veto"):
-                p4.run()
-        stop.assert_not_called()
+            p4.run()
+        replay.assert_not_called()
+        stop.assert_called_once()
 
     def test_p43q_report_gate_requires_synthetic_security_fields(self):
         import json
@@ -271,6 +274,147 @@ class P4CadenceContracts(unittest.TestCase):
                         p4.tests(Path(tmp), Path(sys.executable), next(t for t in p4.TASKS if t["id"] == "p43q"),
                                  Path(tmp) / f"bad-{index}")
                     summary[key] = False
+
+
+class P45aCadenceContracts(unittest.TestCase):
+    task = p4.TASKS[-1]
+
+    def test_real_benchmark_never_uses_generation_or_synthetic_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            python = Path(tmp) / ".venv/Scripts/python.exe"
+            python.parent.mkdir(parents=True)
+            python.touch()
+            with patch.dict(os.environ, {"BATLAB_REPO_PATH": tmp}), \
+                 patch.object(p4, "already_blocked", return_value=None), \
+                 patch.object(p4, "task_needed", side_effect=lambda t: t["id"] == "p45a"), \
+                 patch.object(p4, "run_p45a") as benchmark, \
+                 patch.object(p4, "invoke_codex") as generation, \
+                 patch.object(p4, "push_and_merge") as publish:
+                p4.run()
+            benchmark.assert_called_once()
+            self.assertEqual(benchmark.call_args.args[2]["id"], "p45a")
+            generation.assert_not_called()
+            publish.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "separately authorized"):
+            p4.tests(Path(tmp), python, self.task, Path(tmp))
+
+    def test_missing_scope_never_starts_codex_or_execution(self):
+        with patch.dict(os.environ, {}, clear=True), patch.object(p4, "invoke_codex") as codex:
+            with self.assertRaisesRegex(ValueError, "explicit approved scope"):
+                p4.run_p45a(Path("."), Path(sys.executable), self.task)
+        codex.assert_not_called()
+
+    def test_source_presence_never_counts_as_completed_benchmark(self):
+        with patch.dict(os.environ, {}, clear=True), patch.object(p4, "request") as api:
+            self.assertTrue(p4.task_needed(self.task))
+        api.assert_not_called()
+
+    def test_completion_receipt_is_bound_to_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            receipt = Path(tmp) / "p45a/completed.json"
+            receipt.parent.mkdir()
+            receipt.write_text(json.dumps(dict(status="p45a_v4_reference_descriptive_only",
+                protocol_sha256="a"*64, scientific_merge_authorized=False)))
+            with patch.dict(os.environ, {"BATLAB_CONTROL_STATE_DIR": tmp, "BATLAB_P45A_PROTOCOL_SHA256": "a"*64}):
+                self.assertFalse(p4.task_needed(self.task))
+                with patch.dict(os.environ, {"BATLAB_P45A_PROTOCOL_SHA256": "b"*64}):
+                    with self.assertRaisesRegex(ValueError, "receipt/configuration drift"):
+                        p4.task_needed(self.task)
+
+    def test_unknown_quota_defers_without_starting_a_process(self):
+        decision = SimpleNamespace(reason="unknown quota")
+        with patch.object(p4.shutil, "which", return_value="codex"), \
+             patch.object(p4, "admission", side_effect=p4.QuotaDeferred(decision)), \
+             patch.object(p4, "run_cmd") as command:
+            with self.assertRaises(p4.QuotaDeferred):
+                p4.invoke_codex(Path("."), "review source", Path("review.json"))
+        command.assert_not_called()
+
+    def fixture(self, root):
+        for key in ("script", "test"):
+            path = root / self.task[key]
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("# fictional reviewed source")
+        protocol = root / "scope/p45a_protocol.json"
+        protocol.parent.mkdir()
+        protocol.write_text("{}")
+        state = root / "persistent"
+        state.mkdir()
+        env = dict(BATLAB_P45A_PROTOCOL=str(protocol), BATLAB_P45A_PROTOCOL_SHA256="a"*64,
+            BATLAB_P45A_DATASET=str(root / "dataset"), BATLAB_P45A_PROCESSING=str(root / "processing"),
+            BATLAB_P45A_GEOMETRY=str(root / "geometry"), BATLAB_CONTROL_STATE_DIR=str(state))
+        module = SimpleNamespace(STATUS="p45a_v4_reference_descriptive_only", execute=Mock(),
+            unredirected=lambda path: path.absolute(), validate_protocol=Mock(),
+            sha256=lambda path: "a"*64, fingerprint=Mock())
+        return env, module, state / "p45a"
+
+    def test_independent_veto_precedes_any_real_execution_or_reservation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env, module, state = self.fixture(root)
+            with patch.dict(os.environ, env), patch.dict(sys.modules, {"scripts.p45a_v4_reference_benchmark": module}), \
+                 patch.object(p4, "run_cmd"), patch.object(p4, "invoke_codex", return_value=json.dumps({
+                     "approved": False, "reason": "Unresolved protocol issue requires scientific intervention"})):
+                with self.assertRaisesRegex(RuntimeError, "vetoed"):
+                    p4.run_p45a(root, Path(sys.executable), self.task)
+            module.execute.assert_not_called()
+            self.assertFalse(state.exists())
+
+    def test_failure_reservation_prevents_automatic_replay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env, module, state = self.fixture(root)
+            def fail(*args):
+                self.assertTrue((state / "started.json").is_file())
+                raise RuntimeError("fictional data failure")
+            module.execute.side_effect = fail
+            with patch.dict(os.environ, env), patch.dict(sys.modules, {"scripts.p45a_v4_reference_benchmark": module}), \
+                 patch.object(p4, "run_cmd"), patch.object(p4, "invoke_codex", return_value=json.dumps({
+                     "approved": True, "reason": "Source guards and statistical contracts independently reviewed"})) as review:
+                with self.assertRaisesRegex(RuntimeError, "fictional data failure"):
+                    p4.run_p45a(root, Path(sys.executable), self.task)
+                with self.assertRaisesRegex(ValueError, "already attempted"):
+                    p4.run_p45a(root, Path(sys.executable), self.task)
+            self.assertEqual(module.execute.call_count, 1)
+            self.assertEqual(review.call_count, 1)
+            self.assertFalse((state / "completed.json").exists())
+
+    def test_report_contract_violation_never_records_completion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env, module, state = self.fixture(root)
+            module.execute.return_value = dict(status=module.STATUS, p3_opened=True)
+            with patch.dict(os.environ, env), patch.dict(sys.modules, {"scripts.p45a_v4_reference_benchmark": module}), \
+                 patch.object(p4, "run_cmd"), patch.object(p4, "invoke_codex", return_value=json.dumps({
+                     "approved": True, "reason": "Source guards and statistical contracts independently reviewed"})):
+                with self.assertRaisesRegex(ValueError, "protected science"):
+                    p4.run_p45a(root, Path(sys.executable), self.task)
+            self.assertFalse((state / "completed.json").exists())
+
+    def test_single_success_stops_before_p45b_d(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env, module, state = self.fixture(root)
+            module.execute.return_value = dict(status=module.STATUS, result_sha256="c"*64,
+                **dict.fromkeys(("p3_opened", "v4_modified", "annotations_modified", "manifest_modified",
+                                 "scientific_merge_authorized", "variant_comparison_run"), False))
+            with patch.dict(os.environ, env), patch.dict(sys.modules, {"scripts.p45a_v4_reference_benchmark": module}), \
+                 patch.object(p4, "run_cmd"), patch.object(p4, "invoke_codex", return_value=json.dumps({
+                     "approved": True, "reason": "Source guards and statistical contracts independently reviewed"})), \
+                 patch.object(p4, "already_blocked", return_value=None), \
+                 patch.object(p4, "task_needed", return_value=False), patch.object(p4, "block") as stop, \
+                 patch.object(p4, "request") as api:
+                p4.run_p45a(root, Path(sys.executable), self.task)
+            self.assertTrue((state / "completed.json").is_file())
+            stop.assert_called_once()
+            self.assertIn("P4.5b-d", stop.call_args.args[0])
+            api.assert_not_called()
+
+    def test_workflow_exports_scope_from_trusted_variables(self):
+        source = (MODULE_PATH.parents[1] / ".github/workflows/p4-ten-minute-loop.yml").read_text()
+        for key in ("PROTOCOL", "PROTOCOL_SHA256", "DATASET", "PROCESSING", "GEOMETRY"):
+            self.assertIn("${{ vars.BATLAB_P45A_" + key + " }}", source)
+        self.assertIn("group: batlab-autonomous-maintenance", source)
 
 
 if __name__ == "__main__":

@@ -178,6 +178,17 @@ TASKS = (
         "test": "tests/test_p44e_decision_gate.py",
         "goal": ("P4.4e: Produce a SOURCE-ONLY preregistration and research decision gate for whether to pursue a subsequent human-approved real-calibration benchmark. Validate fictional metrics and preserve explicit no_chirp negatives, partial annotation rules, held-out P3 embargo, baseline V4 immutability, stop/go outcome requiring human authorization. No automatic promotion or production changes. CLI --output writes summary.json/CSV with tests of fail-closed policy and no metrics fabrication. Status p44e_decision_gate_descriptive_only; p3_opened=false, v4_modified=false, scientific_merge_authorized=false."),
     },
+    {
+        "id": "p45a",
+        "script": "scripts/p45a_v4_reference_benchmark.py",
+        "test": "tests/test_p45a_v4_reference_benchmark.py",
+        "goal": ("P4.5a: issue #112 authorizes ONLY a frozen V4 reference benchmark on "
+                 "explicitly approved calibration and validation recordings. Never access P3, "
+                 "discover datasets, tune parameters, compare variants, or modify V4/annotations. "
+                 "Require a SHA-pinned scoped protocol and authenticated session/review evidence. "
+                 "Partial positives never establish precision; unknowns never become negatives. "
+                 "Report session uncertainty and exclusions. No P4.5b-d execution or promotion."),
+    },
 )
 
 
@@ -233,6 +244,20 @@ def block(reason):
 
 
 def task_needed(task):
+    if task["id"] == "p45a":
+        # Source presence is not evidence that the real benchmark ran.
+        state = os.environ.get("BATLAB_CONTROL_STATE_DIR")
+        if not state:
+            return True
+        receipt = Path(state) / "p45a" / "completed.json"
+        if not receipt.is_file():
+            return True
+        result = json.loads(receipt.read_text(encoding="utf-8"))
+        if (result.get("status") != "p45a_v4_reference_descriptive_only"
+                or result.get("protocol_sha256") != os.environ.get("BATLAB_P45A_PROTOCOL_SHA256")
+                or result.get("scientific_merge_authorized") is not False):
+            raise ValueError("P4.5a completion receipt/configuration drift; human review required")
+        return False
     try:
         response = request("GET", "/contents/" + task["script"] + "?ref=main")
         return False if response.get("type") == "file" else True
@@ -294,6 +319,8 @@ def assert_only_expected_new_files(repo, task, initial_head):
 
 
 def tests(repo, python, task, out_dir):
+    if task["id"] == "p45a":
+        raise ValueError("p45a_v4_reference_descriptive_only requires the separately authorized execution path")
     run_cmd([str(python), "-B", "-m", "unittest", "discover",
              "-s", "tests", "-p", Path(task["test"]).name, "-v"],
             cwd=repo, env=codex_env(), timeout=180)
@@ -409,9 +436,9 @@ def continue_bounded_backlog(completed_task_id):
         return
     next_task = next((x for x in TASKS if task_needed(x)), None)
     if next_task is None:
-        block("All P4.3k–P4.4e preapproved read-only studies are complete. "
-              "A human scientific decision is required before a V4 detector variant "
-              "or independent benchmark. No further safe preapproved tasks.")
+        block("All P4.3k–P4.4e preapproved studies and bounded P4.5a are complete. "
+              "A human scientific decision is required before P4.5b-d, a V4 detector "
+              "variant or any further benchmark. No further safe preapproved tasks.")
         return
     request("POST", "/dispatches", {
         "event_type": "p4-continue-safe",
@@ -466,7 +493,7 @@ def replay_completed_protocol():
     The finite-backlog stop is recorded only after successful verification.
     """
     root = Path(__file__).resolve().parents[1]
-    task = TASKS[-1]
+    task = next(t for t in TASKS if t["id"] == "p43q")
     py = Path(os.environ["BATLAB_REPO_PATH"]) / ".venv" / "Scripts" / "python.exe"
     if not py.is_file():
         raise RuntimeError("Runner laboratory Python not installed")
@@ -496,6 +523,73 @@ def replay_completed_protocol():
             "independent_review": json.loads(review)}, sort_keys=True), flush=True)
 
 
+def run_p45a(root, python, task):
+    """Execute reviewed implementation once; never generate/repair scientific code.
+
+    #112 is a separate authorization. Existing task prompts and allowlists do
+    not grant real-data access to any P4.3/P4.4 diagnostic.
+    """
+    required = ("BATLAB_P45A_PROTOCOL", "BATLAB_P45A_PROTOCOL_SHA256",
+                "BATLAB_P45A_DATASET", "BATLAB_P45A_PROCESSING", "BATLAB_P45A_GEOMETRY",
+                "BATLAB_CONTROL_STATE_DIR")
+    if any(not os.environ.get(k) for k in required):
+        raise ValueError("P4.5a requires explicit approved scope, source pins and persistent state; no discovery/fallback")
+    if not all((root / task[k]).is_file() for k in ("script", "test")):
+        raise ValueError("P4.5a implementation must be installed by a separate technical PR")
+    from scripts.p45a_v4_reference_benchmark import (
+        STATUS, execute, unredirected, validate_protocol, sha256, fingerprint,
+    )
+    # No protocol/WAV/annotation read before scope identity checks.
+    protocol = unredirected(Path(os.environ["BATLAB_P45A_PROTOCOL"]))
+    dataset = unredirected(Path(os.environ["BATLAB_P45A_DATASET"]))
+    scope_sha = os.environ["BATLAB_P45A_PROTOCOL_SHA256"]
+    fingerprint(scope_sha)
+    if (protocol.name != "p45a_protocol.json" or protocol.is_relative_to(dataset)
+            or sha256(protocol) != scope_sha):
+        raise ValueError("P4.5a scoped protocol identity mismatch")
+    validate_protocol(json.loads(protocol.read_text(encoding="utf-8")))
+    state = unredirected(Path(os.environ["BATLAB_CONTROL_STATE_DIR"]) / "p45a")
+    if state.exists():
+        raise ValueError("P4.5a already attempted; no automatic replay after failure/partial execution")
+    before = {name: sha256(root / name) for name in (task["script"], task["test"])}
+    for pattern in (Path(task["test"]).name, "test_p43f_v4_start_acoustic.py",
+                    "test_p43g_v4_window_sensitivity.py", "test_p43h_v4_regional_crest.py", "test_p43i_j_automatic.py"):
+        run_cmd([str(python), "-B", "-m", "unittest", "discover", "-s", "tests", "-p", pattern, "-v"],
+                cwd=root, env=codex_env(), timeout=180)
+    with tempfile.TemporaryDirectory(prefix="p45a-review-") as tmp:
+        review = invoke_codex(root,
+            "Independently review ONLY source files " + task["script"] + " and " + task["test"] +
+            " against the p45a task in scripts/run-p4-cadence.py and issue #112's bounded authorization: "
+            "calibration/validation only, P3 embargo, immutable actual V4, explicit SHA-pinned scope, "
+            "session/content split isolation, partial-positive and exhaustive no_chirp semantics, "
+            "missingness, exclusions, session uncertainty, no precision/specificity fabrication, "
+            "no P4.5b-d or automatic scientific promotion. Do not open datasets, protocol files, "
+            "external files or network; do not edit anything. Return ONLY JSON with approved (boolean) "
+            "and reason (specific explanation).", Path(tmp) / "review.json", sandbox="read-only", timeout=360)
+        require_approved_scientific_review(review)
+    if before != {name: sha256(root / name) for name in before}:
+        raise ValueError("P4.5a independent review changed source")
+    # An exclusive persistent reservation precedes any real data access. A
+    # crash leaves this directory in place and forces human adjudication.
+    state.mkdir(parents=False, exist_ok=False)
+    started = dict(task="p45a", protocol_sha256=scope_sha, source_sha256=before,
+                   run_id=os.environ.get("GITHUB_RUN_ID"), independent_review=json.loads(review))
+    with (state / "started.json").open("x", encoding="utf-8") as handle:
+        json.dump(started, handle)
+    report = execute(protocol, scope_sha, dataset,
+                     Path(os.environ["BATLAB_P45A_PROCESSING"]), Path(os.environ["BATLAB_P45A_GEOMETRY"]),
+                     state / "report")
+    if report.get("status") != STATUS or any(report.get(k) is not False for k in (
+            "p3_opened", "v4_modified", "annotations_modified", "manifest_modified",
+            "scientific_merge_authorized", "variant_comparison_run")):
+        raise ValueError("P4.5a protected science report contract violated")
+    with (state / "completed.json").open("x", encoding="utf-8") as handle:
+        json.dump(dict(status=STATUS, protocol_sha256=scope_sha, result_sha256=report["result_sha256"],
+                       scientific_merge_authorized=False), handle)
+    print("P4_AUTONOMY_VERIFIED: p45a " + report["result_sha256"], flush=True)
+    continue_bounded_backlog("p45a")
+
+
 def run():
     existing = already_blocked()
     if existing:
@@ -503,15 +597,16 @@ def run():
         return
     task = next((x for x in TASKS if task_needed(x)), None)
     if task is None:
-        replay_completed_protocol()
-        block("All P4.3k–P4.4e preapproved read-only studies are complete. "
-              "A human scientific decision is required before a V4 detector variant "
-              "or independent benchmark. No further safe preapproved tasks.")
+        block("All P4.3k–P4.4e preapproved studies and bounded P4.5a are complete. "
+              "A human scientific decision is required before P4.5b-d or further evaluation.")
         return
     root = Path(__file__).resolve().parents[1]
     py = Path(os.environ["BATLAB_REPO_PATH"]) / ".venv" / "Scripts" / "python.exe"
     if not py.is_file():
         raise RuntimeError("Runner laboratory Python not installed")
+    if task["id"] == "p45a":
+        run_p45a(root, py, task)
+        return
     with tempfile.TemporaryDirectory(prefix="batlab-p4-") as tmp:
         work = Path(tmp)
         repo = work / "controller"
