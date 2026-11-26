@@ -125,6 +125,11 @@ session/campaign. A JSON file cannot activate system AI mode or increase budgets
   repair loops and bypass them entirely on quota deferral. `avoided_ai_calls` counts
   denied admission opportunities separately from coalesced log events; it is not a
   claim about saved tokens or measured provider consumption.
+  Python controllers lazily reserve one session for a bounded invocation (at most
+  eight calls), retaining the reservation through development, repair and independent
+  review. They recheck live quota before every call; cadence applies between sessions.
+  A caught/translated timeout latches the session lock and prevents any repair call
+  until worker termination is verified. Merely catching a timeout cannot unlock it.
 * R7: `requests.sqlite3` journals request receipts, deduplication/rejection,
   observation/admission decisions, run identity (`run_id:attempt`), state and exit
   result. `quota.sqlite3` records normalized quota history, reservations, outcomes

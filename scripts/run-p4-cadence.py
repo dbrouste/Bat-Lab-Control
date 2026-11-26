@@ -18,7 +18,7 @@ import urllib.error
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from ai_quota.runtime import admission, QuotaDeferred
+from ai_quota.runtime import admission, ai_session, QuotaDeferred
 
 OWNER_REPO = "dbrouste/Bat-Lab-Control"
 STOP_TITLE = "P4_AUTONOMY_BLOCKED — intervention humaine"
@@ -620,7 +620,8 @@ def run():
 
 if __name__ == "__main__":
     try:
-        run()
+        with ai_session():
+            run()
     except QuotaDeferred:
         # Normal scheduler wait: no repair loop, blocker issue or scientific run.
         sys.exit(0)

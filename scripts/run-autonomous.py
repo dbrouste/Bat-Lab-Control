@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from ai_quota.runtime import admission, QuotaDeferred
+from ai_quota.runtime import admission, ai_session, QuotaDeferred
 
 TARGET = "dbrouste/Bat-Chirp-Laboratory"
 TARGET_BRANCH = "develop"
@@ -678,7 +678,9 @@ alternative task or report no safe work.""", cycle_dir, record, rejected_goals)
 
 if __name__ == "__main__":
     try:
-        sys.exit(run())
+        with ai_session():
+            result = run()
+        sys.exit(result)
     except QuotaDeferred:
         sys.exit(0)
     except Exception as exc:

@@ -142,6 +142,22 @@ class Manager:
         finally:
             db.close()
 
+    def _record(self, db, project, task, d, now):
+        db.execute("""INSERT INTO decision_counts VALUES (?,?,?,?,1)
+            ON CONFLICT(project,task,mode,reason) DO UPDATE SET count=count+1""",
+                   (project, task, d.mode, d.reason))
+        previous = db.execute("SELECT at,mode,reason FROM events WHERE project=? AND task=? ORDER BY at DESC LIMIT 1",
+                              (project, task)).fetchone()
+        if previous is None or previous[1:] != (d.mode, d.reason) or now - previous[0] >= 600:
+            db.execute("INSERT INTO events VALUES (?,?,?,?,?)",
+                       (now, project, task, d.mode, d.reason))
+        return d
+
+    def record_decision(self, project, task, decision):
+        """Audit a live recheck inside an already reserved controller session."""
+        with self._transaction() as db:
+            self._record(db, project, task, decision, time.time())
+
     def acquire(self, project: str, task: str, snapshot: Snapshot | None,
                 *, necessary: bool, priority: int = 0,
                 observation: bool = True, now: float | None = None) -> Decision:
@@ -157,16 +173,7 @@ class Manager:
         priority = max(priority, p.priority)
         with self._transaction() as db:
             def record(d):
-                db.execute("""INSERT INTO decision_counts VALUES (?,?,?,?,1)
-                    ON CONFLICT(project,task,mode,reason) DO UPDATE SET count=count+1""",
-                           (project, task, d.mode, d.reason))
-                # Coalesce repeated unchanged denials within one scheduler tick.
-                previous = db.execute("SELECT at,mode,reason FROM events WHERE project=? AND task=? ORDER BY at DESC LIMIT 1",
-                                      (project, task)).fetchone()
-                if previous is None or previous[1:] != (d.mode, d.reason) or now - previous[0] >= 600:
-                    db.execute("INSERT INTO events VALUES (?,?,?,?,?)",
-                               (now, project, task, d.mode, d.reason))
-                return d
+                return self._record(db, project, task, d, now)
             if not necessary:
                 return record(Decision(False, "LOCAL_ONLY", "no AI necessary"))
             d = decide(self.policy, snapshot, now)
