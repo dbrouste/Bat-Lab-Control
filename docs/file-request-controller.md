@@ -154,7 +154,11 @@ python -B -m unittest discover -s tests -p test_p4_cadence.py -v
 python -B -m unittest discover -s tests -p test_autonomy_controller.py -v
 ```
 
-The dedicated CI workflow uses hosted Linux/Windows runners, read-only repository
-permissions, simulated telemetry/executors and no model/provider credentials.
+The dedicated CI workflow uses the existing Windows runner, read-only repository
+permissions, the shared execution concurrency group, simulated telemetry/executors
+and no model/provider credentials. It is restricted to this explicitly trusted
+private implementation branch; fork PR code is excluded. Hosted Linux/Windows
+jobs were attempted but GitHub rejected them before startup due to account billing.
+The existing runner provides the validation without any spending-limit change.
 Original scientific safety contracts remain in place. Merging is gated on successful
 checks of the exact proposed commit; no scientific campaign is part of validation.

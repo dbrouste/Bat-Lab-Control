@@ -26,18 +26,34 @@ permissions:
 
 jobs:
   deterministic:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    # This private, explicitly trusted implementation branch only. Never execute
+    # fork/untrusted PR code on the personal runner. Hosted Actions are currently
+    # blocked by account billing; these source-only checks use no model or corpus.
+    if: github.ref == 'refs/heads/feat/quota-engine' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'feat/quota-engine')
+    runs-on: [self-hosted, windows, x64, batlab]
+    concurrency:
+      group: batlab-autonomous-maintenance
+      cancel-in-progress: false
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - run: python -B scripts/run-control-tests.py
-      - run: python -B -m unittest discover -s tests -p test_p4_cadence.py -v
-      - run: python -B -m unittest discover -s tests -p test_autonomy_controller.py -v
+      - name: Quota queue and existing controller contracts without AI
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONNOUSERSITE: '1'
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          & $python -B scripts/run-control-tests.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -B -m unittest discover -s tests -p test_p4_cadence.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -B -m unittest discover -s tests -p test_autonomy_controller.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -B -m unittest discover -s tests -p test_autonomy_timeout_recovery.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
