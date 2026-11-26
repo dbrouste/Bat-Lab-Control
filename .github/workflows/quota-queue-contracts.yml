@@ -2,7 +2,7 @@ name: Quota and request queue contracts
 
 on:
   push:
-    branches: [feat/quota-engine]
+    branches: [feat/quota-engine, fix/quota-telemetry]
   pull_request:
     branches: [main]
     paths:
@@ -13,6 +13,7 @@ on:
       - 'tests/test_control_queue.py'
       - 'scripts/run-requests.py'
       - 'scripts/run-control-tests.py'
+      - 'scripts/validate-quota-telemetry.py'
       - 'scripts/guarded-codex.py'
       - 'scripts/run-agent.ps1'
       - 'scripts/run-develop.ps1'
@@ -29,7 +30,7 @@ jobs:
     # This private, explicitly trusted implementation branch only. Never execute
     # fork/untrusted PR code on the personal runner. Hosted Actions are currently
     # blocked by account billing; these source-only checks use no model or corpus.
-    if: github.ref == 'refs/heads/feat/quota-engine' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'feat/quota-engine')
+    if: github.ref == 'refs/heads/feat/quota-engine' || github.ref == 'refs/heads/fix/quota-telemetry' || (github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'feat/quota-engine' || github.head_ref == 'fix/quota-telemetry'))
     runs-on: [self-hosted, windows, x64, batlab]
     concurrency:
       group: batlab-autonomous-maintenance
@@ -56,4 +57,17 @@ jobs:
           & $python -B -m unittest discover -s tests -p test_autonomy_controller.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $python -B -m unittest discover -s tests -p test_autonomy_timeout_recovery.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Three consecutive real quota reads without model session
+        if: github.event_name == 'pull_request' && github.head_ref == 'fix/quota-telemetry'
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          BATLAB_QUOTA_MODE: observation
+          PYTHONUTF8: '1'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          & $python -B scripts/validate-quota-telemetry.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

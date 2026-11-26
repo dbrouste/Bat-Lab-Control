@@ -154,6 +154,22 @@ class QueueTests(unittest.TestCase):
         self.execute.assert_called_once()
         self.assertEqual(self.quota.summary()["active"], 0)
 
+    def test_live_admission_uses_clock_after_rpc_receipt(self):
+        self.add(request(task="ai-review", observation=True))
+        self.ingest()
+        clock = [NOW]
+
+        def reading():
+            clock[0] += .25  # receipt is later than queue scan, even on a fast RPC
+            return snapshot(at=clock[0])
+
+        with patch("time.time", side_effect=lambda: clock[0]):
+            self.queue.process_one(self.quota, self.execute, run_id="live", snapshot=reading)
+        event = self.queue.report()["journal"][-1]
+        self.assertTrue(json.loads(event["detail"])["would_admit"])
+        self.execute.assert_not_called()
+        self.assertEqual(self.quota.summary()["sessions"], 0)
+
     def test_quota_waits_backoff_and_verified_renewal(self):
         self.add(request(task="ai-review"))
         self.add(request("b"))

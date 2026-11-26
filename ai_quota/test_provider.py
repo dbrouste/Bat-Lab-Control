@@ -4,14 +4,14 @@ from unittest.mock import patch
 from ai_quota.engine import Policy, Project, decide
 from ai_quota.provider import collect, parse_response
 
-NOW = 1000000
+NOW = 1795680000
 POLICY = Policy(20, 120, ("short", "weekly"), {"bat_lab": Project(4)})
 
 
 def response(used=10, reset=NOW + 18000):
     return {"ordinaryUsageAllowed": True, "rateLimits": {
-        "limitId": "codex", "primary": {"usedPercent": used, "resetsAt": reset},
-        "secondary": {"usedPercent": 15, "resetsAt": NOW + 604800}}}
+        "limitId": "codex", "primary": {"usedPercent": used, "resetsAt": reset, "windowDurationMins": 300},
+        "secondary": {"usedPercent": 15, "resetsAt": NOW + 604800, "windowDurationMins": 10080}}}
 
 
 class ProviderTests(unittest.TestCase):
@@ -57,7 +57,7 @@ class ProviderTests(unittest.TestCase):
         for error in (OSError(), RuntimeError(), ValueError()):
             def broken():
                 raise error
-            self.assertIsNone(collect(now=NOW, rpc=broken))
+            self.assertIsNone(collect(now=NOW, rpc=broken, sleep=lambda _: None, diagnostic=lambda _: None))
         self.assertEqual(collect(now=NOW, rpc=response).observed_at, NOW)
 
     def test_rpc_only_requests_usage(self):
