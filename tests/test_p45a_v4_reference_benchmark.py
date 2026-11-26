@@ -1,0 +1,350 @@
+"""P4.5a contracts: fictional protocols/audio; production APIs mocked, no corpus."""
+import copy
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import numpy as np
+import soundfile as sf
+
+from scripts import p45a_v4_reference_benchmark as b
+
+
+def protocol():
+    rows = []
+    for partition in b.PARTITIONS:
+        for session in range(2):
+            for coverage in ("partial_positive", "exhaustive_no_chirp", "unknown"):
+                token = f"{partition}_{session}_{coverage}"
+                rows.append(dict(record_id=token, partition=partition, session_id=f"{partition}_{session}",
+                    recording_group=token, session_evidence_ref="fictional_session_log",
+                    wav=f"{partition}/wav/{token}.wav", wav_sha256=b.digest(token),
+                    annotation=f"{partition}/annotations/{token}.json", annotation_sha256=b.digest(token + "ann"),
+                    annotation_key=token + ".wav", coverage=coverage, exhaustive_review=coverage == "exhaustive_no_chirp",
+                    review_ref="fictional_review", duration_s=.1))
+    return dict(schema_version=1, authorization=dict(issue=112, approved_by="fictional_reviewer",
+        approved_utc="2026-11-27T00:00:00Z", session_provenance_ref="fictional_session_registry"),
+        baseline=dict(detector_sha=b.DETECTOR_SHA, geometry_sha=b.GEOMETRY_SHA, options=copy.deepcopy(b.OPTIONS)), records=rows)
+
+
+def annotation(row):
+    return dict(files={row["annotation_key"]: dict(review_status=("no_chirp" if row["exhaustive_review"] else "reviewed"),
+        chirps=[dict(chirp_id=1, source="manual", status="validated", points=[
+            dict(t_ms=10., f_khz=30.), dict(t_ms=20., f_khz=20.)])]
+        if row["coverage"] == "partial_positive" else [])})
+
+
+def fake_runtime():
+    detector = SimpleNamespace(detect_candidates_snr_blobs=Mock(return_value=[dict(time_mid=.015, peak_freq_hz=25000.)]))
+    def manual(entry):
+        return [(c["chirp_id"], np.array([.01, .02]), np.array([30000., 20000.]),
+                 lambda t: np.interp(t, [.01, .02], [30000., 20000.]))
+                for c in entry["chirps"] if c.get("source") == "manual" and c.get("status") == "validated"]
+    bench = SimpleNamespace(_manual_annotations=Mock(side_effect=manual),
+        match_candidates=Mock(side_effect=lambda candidates, refs, **kwargs: [(0, 0)] if refs else []),
+        track_reassigned_candidate=Mock(return_value=np.array([[.01, 30000.], [.02, 20000.]])),
+        ReferenceSNR=SimpleNamespace(from_audio=Mock(return_value="fictional_snr")),
+        compare_trajectory=Mock(return_value={k: (1. if "coverage" in k else 0.) for k in b.ERROR_FIELDS}))
+    return detector, bench
+
+
+def outcome(record, matched=1, events=1):
+    positive = record["coverage"] == "partial_positive"
+    return dict(**{k: record[k] for k in ("record_id", "partition", "session_id", "coverage", "duration_s")},
+        state="known", references=2 if positive else 0, matched=matched if positive else 0,
+        events=events, tracks=1, tracking_unknown=0, tracking_failures=[], details=[])
+
+
+class ProtocolTests(unittest.TestCase):
+    def test_accepts_both_scoped_partitions(self):
+        self.assertEqual(len(b.validate_protocol(protocol())), 12)
+
+    def test_forbidden_partitions_rejected_before_io(self):
+        for partition in ("test", "p3", "development", "unknown", "Validation"):
+            p = protocol()
+            p["records"][-1]["partition"] = partition
+            with self.subTest(partition=partition), patch.object(Path, "open", side_effect=AssertionError("IO")):
+                with self.assertRaises(ValueError):
+                    b.validate_protocol(p)
+
+    def test_missing_validation_never_substituted(self):
+        p = protocol()
+        p["records"] = [r for r in p["records"] if r["partition"] == "calibration"]
+        with self.assertRaisesRegex(ValueError, "both approved"):
+            b.validate_protocol(p)
+
+    def test_path_traversal_windows_aliases_and_embargo(self):
+        for name in ("test/wav/a.wav", "calibration/wav/../../test/a.wav", "calibration/wav//a.wav",
+                     "calibration/wav/p3/a.wav", "calibration/wav/a.wav:stream", "calibration/wav/a./x.wav",
+                     "C:/test/a.wav", "calibration\\wav\\a.wav", "calibration/wav/a.json"):
+            p = protocol()
+            p["records"][0]["wav"] = name
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                b.validate_protocol(p)
+
+    def test_duplicates_and_casefold_leakage(self):
+        for key in ("record_id", "recording_group", "wav_sha256", "session_id", "annotation_sha256"):
+            p = protocol()
+            p["records"][6][key] = p["records"][0][key].upper() if key in ("record_id", "recording_group", "session_id") else p["records"][0][key]
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                b.validate_protocol(p)
+
+    def test_no_negative_inference_and_closed_schema(self):
+        for field, value in (("coverage", "negative"), ("exhaustive_review", 1),
+                             ("duration_s", float("nan")), ("review_ref", ""), ("session_evidence_ref", "")):
+            p = protocol()
+            p["records"][1][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                b.validate_protocol(p)
+        p = protocol()
+        p["variant"] = "p45b"
+        with self.assertRaises(ValueError):
+            b.validate_protocol(p)
+
+    def test_frozen_configuration_rejects_changes_and_boolean_alias(self):
+        for field, value in (("slope_filter_mode", "adaptive_v3"), ("hop", 128), ("complete_ends", 1)):
+            p = protocol()
+            p["baseline"]["options"][field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "configuration"):
+                b.validate_protocol(p)
+
+    def test_negative_review_conflicts_and_reference_filtering(self):
+        _, bench = fake_runtime()
+        p = protocol()
+        positive, negative = p["records"][:2]
+        self.assertEqual(len(b.references(annotation(positive), positive, bench)), 1)
+        self.assertEqual(b.references(annotation(negative), negative, bench), [])
+        doc = annotation(negative)
+        doc["files"][negative["annotation_key"]]["review_status"] = "unknown"
+        with self.assertRaisesRegex(ValueError, "conflicts"):
+            b.references(doc, negative, bench)
+        doc = annotation(positive)
+        doc["files"][positive["annotation_key"]]["chirps"][0]["points"].reverse()
+        with self.assertRaisesRegex(ValueError, "nonmonotonic"):
+            b.references(doc, positive, bench)
+        doc = annotation(positive)
+        bench._manual_annotations.return_value = []
+        bench._manual_annotations.side_effect = None
+        with self.assertRaisesRegex(ValueError, "silently filtered"):
+            b.references(doc, positive, bench)
+
+
+class MeasurementTests(unittest.TestCase):
+    def test_calls_actual_production_interfaces_with_fixed_options(self):
+        detector, bench = fake_runtime()
+        row = protocol()["records"][0]
+        refs = b.references(annotation(row), row, bench)
+        result = b.measure(np.zeros((100, 2)), 1000, row, refs, detector, bench)
+        self.assertEqual((result["references"], result["matched"], result["events"], result["tracks"]), (1, 1, 1, 1))
+        self.assertEqual(result["details"][0]["state"], "tracked")
+        self.assertEqual(detector.detect_candidates_snr_blobs.call_args.kwargs, {"slope_filter_mode": "adaptive_v4"})
+        self.assertEqual(bench.track_reassigned_candidate.call_args.kwargs,
+            dict(n_fft=None, hop=None, use_broad_seed=True, complete_ends=True, trim_echo_rebound=True, diagnostics={}))
+        self.assertEqual(bench.compare_trajectory.call_args.kwargs["geometry_mode"], "square_normals_v1")
+
+    def test_tracking_is_label_independent_including_unmatched_candidates(self):
+        detector, bench = fake_runtime()
+        detector.detect_candidates_snr_blobs.return_value *= 2
+        row = protocol()["records"][0]
+        refs = b.references(annotation(row), row, bench)
+        b.measure(np.zeros(100), 1000, row, refs, detector, bench)
+        calls = list(bench.track_reassigned_candidate.call_args_list)
+        bench.track_reassigned_candidate.reset_mock()
+        b.measure(np.zeros(100), 1000, row, [], detector, bench)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(bench.track_reassigned_candidate.call_count, 2)
+        for before, after in zip(calls, bench.track_reassigned_candidate.call_args_list):
+            np.testing.assert_array_equal(before.args[0], after.args[0])
+            self.assertEqual(before.args[1:], after.args[1:])
+            self.assertEqual(before.kwargs, after.kwargs)
+
+    def test_tracker_exception_preserves_unknown_without_zero_errors(self):
+        detector, bench = fake_runtime()
+        bench.track_reassigned_candidate.side_effect = RuntimeError("fictional failure")
+        row = protocol()["records"][0]
+        result = b.measure(np.zeros(100), 1000, row, b.references(annotation(row), row, bench), detector, bench)
+        self.assertEqual((result["matched"], result["tracking_unknown"]), (1, 1))
+        self.assertEqual(result["details"][0]["state"], "unknown")
+        self.assertTrue(all(result["details"][0][k] is None for k in b.ERROR_FIELDS))
+        bench.compare_trajectory.assert_not_called()
+
+    def test_no_track_is_distinct_from_unknown_and_missed_detection(self):
+        detector, bench = fake_runtime()
+        bench.track_reassigned_candidate.return_value = None
+        row = protocol()["records"][0]
+        result = b.measure(np.zeros(100), 1000, row, b.references(annotation(row), row, bench), detector, bench)
+        self.assertEqual(result["details"][0]["state"], "no_track")
+        self.assertEqual(result["tracking_unknown"], 0)
+        detector.detect_candidates_snr_blobs.return_value = []
+        bench.match_candidates.side_effect = None
+        bench.match_candidates.return_value = []
+        result = b.measure(np.zeros(100), 1000, row, b.references(annotation(row), row, bench), detector, bench)
+        self.assertEqual(result["details"][0]["state"], "not_matched")
+
+    def test_audio_and_duration_mismatch_fail_closed(self):
+        detector, bench = fake_runtime()
+        for samples in (np.zeros(50), np.full(100, np.nan), np.zeros((100, 2, 1))):
+            with self.assertRaises(ValueError):
+                b.measure(samples, 1000, protocol()["records"][0], [], detector, bench)
+        detector.detect_candidates_snr_blobs.assert_not_called()
+
+
+class StatisticsTests(unittest.TestCase):
+    def test_hand_counts_and_zero_denominators(self):
+        p = protocol()
+        rows = [outcome(p["records"][0], matched=1), outcome(p["records"][3], matched=2),
+                outcome(p["records"][1], events=3), outcome(p["records"][4], events=0)]
+        result = b.aggregate(rows)
+        self.assertEqual(result["available_reference_recall"], .75)
+        self.assertEqual(result["events_per_negative_record"], 1.5)
+        self.assertEqual(result["events_per_negative_hour"], 54000)
+        self.assertEqual(result["negative_records_with_events"], 1)
+        self.assertIsNone(b.aggregate([])["available_reference_recall"])
+        self.assertIsNone(b.aggregate([])["events_per_negative_hour"])
+        self.assertNotIn("precision", result)
+        self.assertNotIn("specificity", result)
+
+    def test_unknown_coverage_is_excluded_not_negative(self):
+        row = protocol()["records"][2]
+        row = {k: row[k] for k in ("record_id", "partition", "session_id", "coverage", "duration_s")}
+        row.update(state="excluded", reason="unknown_annotation_coverage")
+        result = b.aggregate([row])
+        self.assertEqual(result["reviewed_negative_records"], 0)
+        self.assertEqual(result["excluded_records"], 1)
+        self.assertIsNone(result["events_per_negative_record"])
+
+    def test_session_cluster_bootstrap_hand_bounds_and_repeatability(self):
+        p = protocol()
+        rows = [outcome(p["records"][0], matched=0), outcome(p["records"][3], matched=2)]
+        result = b.uncertainty(rows)
+        self.assertEqual(result, b.uncertainty(rows))
+        self.assertEqual(result["intervals"]["available_reference_recall"]["low"], 0)
+        self.assertEqual(result["intervals"]["available_reference_recall"]["high"], 1)
+        interval = b.uncertainty(rows[:1])["intervals"]["available_reference_recall"]
+        self.assertIsNone(interval["low"])
+        self.assertEqual(interval["sessions"], 1)
+
+    def test_partition_reports_stay_separate(self):
+        p = protocol()
+        rows = [outcome(p["records"][0], matched=0), outcome(p["records"][6], matched=2)]
+        report = b.build_report(rows, "a" * 64)
+        self.assertEqual([g["metrics"]["available_reference_recall"] for g in report["partitions"]], [0, 1])
+        for key in ("p3_opened", "v4_modified", "annotations_modified", "manifest_modified",
+                    "scientific_merge_authorized", "variant_comparison_run"):
+            self.assertIs(report[key], False)
+        self.assertEqual(json.loads(b.canonical(report)), report)
+
+
+class IOTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="p45a_fictional_")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.dataset = self.root / "data"
+        self.processing, self.geometry = self.root / "processing", self.root / "geometry"
+        self.proto = self.root / "scope" / "p45a_protocol.json"
+        self.proto.parent.mkdir()
+        self.p = protocol()
+        for index, row in enumerate(self.p["records"]):
+            wav, ann = self.dataset / row["wav"], self.dataset / row["annotation"]
+            wav.parent.mkdir(parents=True, exist_ok=True)
+            ann.parent.mkdir(parents=True, exist_ok=True)
+            # Unique bytes for each recording, even across sessions/partitions.
+            samples = np.zeros(1000)
+            samples[index] = .1 + index * .01
+            sf.write(wav, samples, 10000, subtype="FLOAT")
+            ann.write_text(json.dumps(annotation(row)), encoding="utf-8")
+            row["wav_sha256"], row["annotation_sha256"] = b.sha256(wav), b.sha256(ann)
+        self.save()
+
+    def save(self):
+        self.proto.write_text(json.dumps(self.p), encoding="utf-8")
+        self.sha = b.sha256(self.proto)
+
+    def execute(self, output=None):
+        return b.execute(self.proto, self.sha, self.dataset, self.processing, self.geometry,
+                         output or self.root / "report")
+
+    def test_end_to_end_fictional_audio_repeatable_and_read_only(self):
+        before = {path: b.sha256(path) for path in [self.proto, *self.dataset.rglob("*.wav"), *self.dataset.rglob("*.json")]}
+        runtime = fake_runtime()
+        with patch.object(b, "load_runtime", return_value=runtime), patch.object(b, "source_pin"), \
+             patch.object(Path, "rglob", side_effect=AssertionError("discovery forbidden")), \
+             patch.object(Path, "glob", side_effect=AssertionError("discovery forbidden")):
+            report = self.execute()
+            repeated = self.execute(self.root / "repeat")
+        self.assertEqual(report, repeated)
+        self.assertEqual(len(report["rows"]), 12)
+        self.assertEqual(report["exclusions"], {"unknown_annotation_coverage": 4})
+        self.assertEqual(before, {path: b.sha256(path) for path in before})
+        self.assertEqual(json.loads((self.root / "report/summary.json").read_text()), report)
+        self.assertEqual(set(p.name for p in (self.root / "report").iterdir()), {"summary.json", "records.csv"})
+
+    def test_protocol_hash_and_roster_checked_before_runtime_or_wavs(self):
+        self.p["records"][-1]["wav"] = "test/wav/embargo.wav"
+        self.save()
+        with patch.object(b, "load_runtime") as runtime, patch.object(sf, "read") as audio:
+            with self.assertRaises(ValueError):
+                self.execute()
+        runtime.assert_not_called()
+        audio.assert_not_called()
+        self.assertFalse((self.root / "report").exists())
+
+    def test_input_hash_drift_stops_before_detector(self):
+        (self.dataset / self.p["records"][0]["wav"]).write_bytes(b"changed")
+        with patch.object(b, "load_runtime") as runtime:
+            with self.assertRaisesRegex(ValueError, "SHA mismatch"):
+                self.execute()
+        runtime.assert_not_called()
+
+    def test_source_pin_before_import_and_no_import_on_failure(self):
+        with patch.object(b, "source_pin", side_effect=ValueError("source drift")), \
+             patch.object(b.importlib, "import_module") as imports:
+            with self.assertRaisesRegex(ValueError, "source drift"):
+                b.load_runtime(self.processing, self.geometry)
+        imports.assert_not_called()
+
+    def test_source_pin_rejects_dirty_or_wrong_revision(self):
+        for outputs in (("wrong",), (b.DETECTOR_SHA, " M detector.py")):
+            with patch.object(b.subprocess, "check_output", side_effect=outputs):
+                with self.assertRaisesRegex(ValueError, "SHA/worktree drift"):
+                    b.source_pin(self.processing, b.DETECTOR_SHA)
+
+    def test_post_evaluation_mutation_prevents_report(self):
+        detector, bench = fake_runtime()
+        def mutate(*args, **kwargs):
+            (self.dataset / self.p["records"][0]["wav"]).write_bytes(b"changed")
+            return [dict(time_mid=.015, peak_freq_hz=25000.)]
+        detector.detect_candidates_snr_blobs.side_effect = mutate
+        with patch.object(b, "load_runtime", return_value=(detector, bench)), patch.object(b, "source_pin"):
+            with self.assertRaisesRegex(ValueError, "changed during"):
+                self.execute()
+        self.assertFalse((self.root / "report").exists())
+
+    def test_output_overlap_and_reuse_rejected_before_runtime(self):
+        for output in (self.dataset / "report", self.processing / "report", self.root,
+                       Path(b.__file__).parent / "forbidden_report"):
+            with self.subTest(output=output), patch.object(b, "load_runtime") as runtime:
+                with self.assertRaises(ValueError):
+                    self.execute(output)
+                runtime.assert_not_called()
+
+    def test_links_and_junctions_rejected(self):
+        for method in ("is_symlink", "is_junction"):
+            with patch.object(Path, method, return_value=True, create=True):
+                with self.assertRaisesRegex(ValueError, "links/junctions"):
+                    self.execute()
+
+    def test_mismatched_protocol_digest(self):
+        self.sha = "f" * 64
+        with patch.object(b, "load_runtime") as runtime, self.assertRaisesRegex(ValueError, "protocol SHA"):
+            self.execute()
+        runtime.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
