@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "start-bounded-p4-cadence",
+  "note": "Resume next unfinished P4.4d then P4.4e only, after quota validation run 45787758540 and PR104. Respect live admission, reserve 20%, independent review, P3 embargo, V4 and annotation immutability, human gate after P4.4e. No maintenance or duplicate work."
+}
