@@ -118,6 +118,7 @@ class Queue:
                     self.event(db, None, "REJECTED", {"file": name, "reason": "unsafe or unreadable path"}, now)
 
     def process_one(self, quota, execute, *, run_id, snapshot=collect, observation=True, now=None):
+        live_clock = now is None
         now = time.time() if now is None else now
         reservation = None
         # Claim and quota admission are serialized with all other queue workers.
@@ -136,6 +137,10 @@ class Queue:
                 return True
             if data["task"] == "ai-review":
                 snap = snapshot()
+                # Collection completes after the queue scan. Compare its receipt
+                # timestamp with the current clock, never the pre-RPC scan time.
+                if live_clock:
+                    now = time.time()
                 quota.record_snapshot(snap)
                 decision = quota.acquire("bat_lab", "request:" + identity, snap,
                                          necessary=True, observation=observation or data["observation"], now=now)

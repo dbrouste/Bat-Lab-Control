@@ -24,9 +24,15 @@ Priority filters routine/important/critical tasks; this version does not impleme
 a waiting queue or weighted fairness. Daily per-project limits count admitted
 sessions, not tokens. Token history is optional and never equated with quota.
 `provider.py` reads `account/rateLimits/read` through a bounded app-server stdio
-handshake (no thread/turn). It maps primary/secondary windows to short/weekly,
-rejects ambiguous/malformed data and respects backend usage/spend restrictions.
+handshake (no thread/turn). It identifies short/weekly windows by the declared
+300/10080 minute durations, validates Unix UTC seconds and explicit backend usage
+permission, and rejects ambiguous/malformed data. Collection has at most three
+attempts with 1/2 second backoff and emits only whitelisted anonymous diagnostics.
 `runtime.py` guards existing Python and PowerShell AI entry points; it defaults
 to observation. `control_queue` provides a durable file-driven controller.
 See [integration and operator guide](../docs/file-request-controller.md).
 No automatic purchases, credits fallback, or guaranteed hard consumption ceiling.
+
+For three consecutive real reads on the trusted runner, with no model session:
+`python -B scripts/validate-quota-telemetry.py`. See the
+[telemetry diagnosis and validation guide](../docs/quota-telemetry.md).
