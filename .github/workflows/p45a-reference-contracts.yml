@@ -1,0 +1,47 @@
+name: Bat Lab - P4.5a reference benchmark contracts (no corpus)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/p45a_v4_reference_benchmark.py'
+      - 'tests/test_p45a_v4_reference_benchmark.py'
+      - '.github/workflows/p45a-reference-contracts.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/p45a_v4_reference_benchmark.py'
+      - 'tests/test_p45a_v4_reference_benchmark.py'
+      - '.github/workflows/p45a-reference-contracts.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  synthetic-contracts:
+    # Never execute fork-supplied code on the personal runner.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Deterministic fictional protocol/audio contracts
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Missing lab Python' }
+          & $python -B -m unittest discover -s tests -p test_p45a_v4_reference_benchmark.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'P4.5a synthetic safety/science contracts failed' }
