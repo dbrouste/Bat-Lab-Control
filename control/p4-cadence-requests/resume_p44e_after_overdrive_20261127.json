@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "mode": "start-bounded-p4-cadence",
+  "note": "Resume only unfinished P4.4e after merged OVERDRIVE PR #109 (ede4ac2a) and validated Windows contracts runs 45893663471/45893669674. Recheck live quota telemetry and trusted BATLAB_QUOTA_OVERDRIVE_UNTIL; obey provider hard limits, project budgets, single-session concurrency, independent review, P3 embargo, V4/annotations immutable. No duplicate P4.4d, no maintenance, no new scientific campaign. Stop at human gate after P4.4e."
+}
