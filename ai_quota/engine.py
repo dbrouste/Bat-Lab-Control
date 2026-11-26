@@ -48,8 +48,14 @@ class Policy:
     max_snapshot_age: int
     required_windows: tuple[str, ...]
     projects: dict[str, Project]
+    overdrive_until: float = 0
+
+    def overdrive(self, now):
+        return now < self.overdrive_until
 
     def __post_init__(self):
+        if not number(self.overdrive_until) or self.overdrive_until < 0:
+            raise ValueError("invalid overdrive expiry")
         if not number(self.reserve_percent) or not (0 <= self.reserve_percent < 100):
             raise ValueError("reserve_percent must be in [0, 100)")
         if type(self.max_snapshot_age) is not int or self.max_snapshot_age <= 0:
@@ -93,10 +99,13 @@ def decide(policy: Policy, snapshot: Snapshot | None, now: float) -> Decision:
             return Decision(False, "UNKNOWN", "invalid quota telemetry")
         if w.resets_at <= now:
             return Decision(False, "UNKNOWN", "renewal must be observed, not assumed")
-    exhausted = [w for w in snapshot.windows if w.remaining_percent <= policy.reserve_percent]
+    reserve = 0 if policy.overdrive(now) else policy.reserve_percent
+    exhausted = [w for w in snapshot.windows if w.remaining_percent <= reserve]
     if exhausted:
-        return Decision(False, "WAITING_FOR_QUOTA", "personal reserve reached",
+        return Decision(False, "WAITING_FOR_QUOTA", "provider quota exhausted" if reserve == 0 else "personal reserve reached",
                         max(w.resets_at for w in exhausted))
+    if policy.overdrive(now):
+        return Decision(True, "OVERDRIVE", "explicit operator override")
     usable = min((w.remaining_percent - policy.reserve_percent) /
                  (100 - policy.reserve_percent) * 100 for w in snapshot.windows)
     mode = "NORMAL" if usable >= 60 else "ECONOMY" if usable >= 30 else "RESTRICTED" if usable >= 10 else "CRITICAL"
@@ -185,15 +194,15 @@ class Manager:
             if last is not None and snapshot.observed_at <= last:
                 return record(Decision(False, "UNKNOWN", "fresh quota reading required after previous session"))
             if (d.mode == "CRITICAL" and priority < 2) or (d.mode == "RESTRICTED" and priority < 1):
-                return record(Decision(False, d.mode, "task priority insufficient"))
-            base_interval = {"NORMAL": 600, "ECONOMY": 1200, "RESTRICTED": 3600, "CRITICAL": 14400}[d.mode]
+                return record(Decision(False, d.mode, "task priority insufficient", min(w.resets_at for w in snapshot.windows)))
+            base_interval = {"NORMAL": 600, "ECONOMY": 1200, "RESTRICTED": 3600, "CRITICAL": 14400, "OVERDRIVE": 600}[d.mode]
             # Slow down when remaining headroom is smaller than fraction of a
             # nominal window remaining. Nominal durations are intentionally
             # not inferred from provider names; conservative horizon cap.
             pacing = max(math.ceil(min(w.resets_at - now, 604800) /
                          max(1, (w.remaining_percent - self.policy.reserve_percent) * 2))
                          for w in snapshot.windows)
-            interval = max(base_interval, pacing)
+            interval = base_interval if d.mode == "OVERDRIVE" else max(base_interval, pacing)
             global_start = db.execute("SELECT MAX(started) FROM sessions").fetchone()[0]
             project_start = db.execute("SELECT MAX(started) FROM sessions WHERE project=?", (project,)).fetchone()[0]
             deadlines = [now]
