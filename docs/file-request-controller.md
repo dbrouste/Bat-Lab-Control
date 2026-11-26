@@ -46,7 +46,7 @@ All commands use fixed argv lists with `shell=False`; no JSON value is evaluated
 or interpolated into PowerShell/shell source. AI instructions are fixed in code
 and credentials are removed from child environments.
 
-The 22 pre-existing v1 requests are archived only when their bytes match the
+The 22 pre-existing v1 requests are archived only when their LF-normalized bytes match the
 checked-in `control/legacy-requests.json` inventory. They are never replayed.
 New/changed v1 files are rejected. Existing specialized scientific request folders
 keep their original protections and do not enter this generic task registry.

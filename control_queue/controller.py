@@ -77,7 +77,9 @@ class Queue:
                 if path.stat().st_size > 16384:
                     raise ValueError("request exceeds 16 KiB")
                 raw = path.read_bytes()
-                file_hash = hashlib.sha256(raw).hexdigest()
+                # Git's Windows checkout can convert LF to CRLF. Identity must
+                # survive runner/OS changes without replaying historical files.
+                file_hash = hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
                 with self.transaction() as db:
                     old = db.execute("SELECT * FROM sources WHERE path=?", (name,)).fetchone()
                     if old:

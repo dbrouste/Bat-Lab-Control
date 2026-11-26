@@ -59,6 +59,13 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual(set(schema["properties"]["task"]["enum"]), TASKS)
         self.assertFalse(schema["additionalProperties"])
 
+    def test_legacy_inventory_survives_git_line_endings(self):
+        manifest = json.loads((ROOT / "control/legacy-requests.json").read_text())
+        self.assertEqual(len(manifest), 22)
+        for name, expected in manifest.items():
+            raw = (ROOT / "control/requests" / name).read_bytes()
+            self.assertEqual(hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest(), expected)
+
 
 class QueueTests(unittest.TestCase):
     def setUp(self):
