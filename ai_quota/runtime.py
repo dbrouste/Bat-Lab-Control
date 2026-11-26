@@ -1,7 +1,7 @@
 """Common admission boundary for existing controllers and PowerShell callers."""
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime
 from contextvars import ContextVar
 import json
 import os
@@ -72,10 +72,15 @@ def manager():
     expiry = os.environ.get("BATLAB_QUOTA_OVERDRIVE_UNTIL")
     if expiry is not None:
         try:
-            parsed = datetime.fromisoformat(expiry.replace("Z", "+00:00"))
-            if parsed.tzinfo is None:
-                raise ValueError("timezone required")
-            config = replace(config, overdrive_until=parsed.timestamp())
+            # An unset repository variable expands to an empty string in Actions.
+            # Clearing it explicitly disables the override, including TOML expiry.
+            if not expiry.strip():
+                config = replace(config, overdrive_until=0)
+            else:
+                parsed = datetime.fromisoformat(expiry.strip().replace("Z", "+00:00"))
+                if parsed.tzinfo is None:
+                    raise ValueError("timezone required")
+                config = replace(config, overdrive_until=parsed.timestamp())
         except (ValueError, OverflowError):
             raise ValueError("Invalid BATLAB_QUOTA_OVERDRIVE_UNTIL; use an offset-aware ISO timestamp") from None
     return Manager(state_directory() / "quota.sqlite3", config)

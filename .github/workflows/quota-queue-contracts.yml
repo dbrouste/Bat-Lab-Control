@@ -2,7 +2,8 @@ name: Quota and request queue contracts
 
 on:
   push:
-    branches: [feat/quota-engine, fix/quota-telemetry]
+    branches: [feat/quota-engine, fix/quota-telemetry, fix/quota-overdrive-107]
+  workflow_dispatch:
   pull_request:
     branches: [main]
     paths:
@@ -30,7 +31,12 @@ jobs:
     # This private, explicitly trusted implementation branch only. Never execute
     # fork/untrusted PR code on the personal runner. Hosted Actions are currently
     # blocked by account billing; these source-only checks use no model or corpus.
-    if: github.ref == 'refs/heads/feat/quota-engine' || github.ref == 'refs/heads/fix/quota-telemetry' || (github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'feat/quota-engine' || github.head_ref == 'fix/quota-telemetry'))
+    if: >-
+      (github.event_name != 'pull_request' &&
+       contains(fromJSON('["refs/heads/feat/quota-engine", "refs/heads/fix/quota-telemetry", "refs/heads/fix/quota-overdrive-107"]'), github.ref)) ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       contains(fromJSON('["feat/quota-engine", "fix/quota-telemetry", "fix/quota-overdrive-107"]'), github.head_ref))
     runs-on: [self-hosted, windows, x64, batlab]
     concurrency:
       group: batlab-autonomous-maintenance
@@ -49,7 +55,11 @@ jobs:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
         run: |
           $ErrorActionPreference = 'Stop'
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing BATLAB_REPO_PATH' }
           $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
+            throw 'Laboratory Python interpreter unavailable'
+          }
           & $python -B scripts/run-control-tests.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $python -B -m unittest discover -s tests -p test_p4_cadence.py -v

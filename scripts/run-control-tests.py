@@ -5,7 +5,7 @@ import sys
 
 root = Path(__file__).resolve().parents[1]
 commands = [
-    ["-m", "unittest", "ai_quota.test_engine", "ai_quota.test_provider", "ai_quota.test_telemetry", "ai_quota.test_runtime", "-v"],
+    ["-m", "unittest", "ai_quota.test_engine", "ai_quota.test_provider", "ai_quota.test_telemetry", "ai_quota.test_runtime", "ai_quota.test_overdrive", "-v"],
     ["-m", "unittest", "discover", "-s", "tests", "-p", "test_control_queue.py", "-v"],
 ]
 if __name__ == "__main__":
