@@ -1,0 +1,44 @@
+name: Bat Lab - P4.5a historical cohort evidence (metadata only)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/p45a_cohort_evidence_probe.py'
+      - 'tests/test_p45a_cohort_evidence_probe.py'
+      - '.github/workflows/p45a-cohort-evidence.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlab-autonomous-maintenance
+  cancel-in-progress: false
+
+jobs:
+  scoped-evidence:
+    # Only this explicitly authored private-repository branch; never a fork.
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'feat/p45a-cohort-evidence-probe'
+    runs-on: [self-hosted, windows, x64, batlab]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Synthetic evidence contracts then historical scoped metadata
+        shell: powershell
+        env:
+          BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:BATLAB_REPO_PATH) { throw 'Missing lab runner path' }
+          $python = Join-Path $env:BATLAB_REPO_PATH '.venv\Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'Missing lab Python' }
+          & $python -B -m unittest discover -s tests -p test_p45a_cohort_evidence_probe.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Evidence probe contracts failed' }
+          $data = Join-Path (Split-Path -Parent (Split-Path -Parent $env:BATLAB_REPO_PATH)) 'Python-data'
+          & $python -B -m scripts.p45a_cohort_evidence_probe --data-root $data
+          if ($LASTEXITCODE -ne 0) { throw 'Historical scoped export unavailable or inconsistent; do not discover fallback data' }
