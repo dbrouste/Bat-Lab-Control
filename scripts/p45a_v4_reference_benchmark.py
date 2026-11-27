@@ -220,6 +220,15 @@ def references(document, row, bench):
             "annotation document invalid")
     entry = document["files"].get(row["annotation_key"])
     require(type(entry) is dict and type(entry.get("chirps")) is list, "annotation key/chirps missing")
+    if row["coverage"] == "exhaustive_no_chirp":
+        # A full-record no_chirp decision can retain untouched automatic drafts.
+        # They are never manual references or evidence of exhaustive review.
+        require(entry.get("review_status") == "no_chirp"
+                and all(type(c) is dict and c.get("source") == "automatic"
+                        and c.get("status") == "draft"
+                        and c.get("edited", False) is False
+                        for c in entry["chirps"]),
+                "no_chirp review conflicts with annotations")
     manual = [c for c in entry["chirps"] if type(c) is dict
               and c.get("source") == "manual" and c.get("status") == "validated"]
     ids = set()
@@ -241,8 +250,7 @@ def references(document, row, bench):
     if row["coverage"] == "partial_positive":
         require(result and entry.get("review_status") != "no_chirp", "positive coverage conflict")
     elif row["coverage"] == "exhaustive_no_chirp":
-        require(entry.get("review_status") == "no_chirp" and not result
-                and not entry["chirps"], "no_chirp review conflicts with annotations")
+        require(not result, "no_chirp review conflicts with annotations")
     return result
 
 
