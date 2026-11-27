@@ -11,6 +11,8 @@ import csv
 import hashlib
 import importlib
 import importlib.metadata
+import importlib.abc
+import importlib.machinery
 import io
 import json
 import math
@@ -244,11 +246,65 @@ def source_pin(root, expected):
     return root
 
 
+
+class _PinnedSourceLoader(importlib.machinery.SourceFileLoader):
+    """Compile the pinned Git blob directly, without reading/writing .pyc."""
+    def __init__(self, name, path, root, revision):
+        super().__init__(name, path)
+        self.root, self.revision = root, revision
+
+    def get_code(self, fullname):
+        relative = Path(self.path).resolve().relative_to(self.root).as_posix()
+        try:
+            raw = subprocess.check_output(
+                ["git", "-C", str(self.root), "show", self.revision + ":" + relative],
+                stderr=subprocess.DEVNULL, timeout=15)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            raise ValueError("scientific module absent from pinned Git tree") from exc
+        require(len(raw) <= 4 * 1024 * 1024, "scientific source blob exceeds byte limit")
+        return self.source_to_code(raw, self.path)
+
+
+class _PinnedSourceFinder(importlib.abc.MetaPathFinder):
+    def __init__(self, processing, geometry):
+        self.roots = {"bat_analysis": (processing, DETECTOR_SHA),
+                      "benchmark": (processing, DETECTOR_SHA),
+                      "chirp_geometry": (geometry, GEOMETRY_SHA)}
+
+    def find_spec(self, fullname, path=None, target=None):
+        pinned = self.roots.get(fullname.split(".")[0])
+        if pinned is None:
+            return None
+        root, revision = pinned
+        spec = importlib.machinery.PathFinder.find_spec(fullname, path)
+        require(spec is not None, "pinned scientific module unavailable")
+        if spec.submodule_search_locations is not None:
+            require(all(Path(p).resolve().is_relative_to(root)
+                        for p in spec.submodule_search_locations),
+                    "unpinned scientific package namespace")
+        if spec.origin is None:
+            require(spec.submodule_search_locations is not None,
+                    "scientific namespace missing locations")
+            return spec
+        origin = Path(spec.origin).resolve()
+        require(origin.is_relative_to(root) and origin.suffix == ".py",
+                "pinned scientific imports require tracked Python source")
+        spec.loader = _PinnedSourceLoader(fullname, str(origin), root, revision)
+        return spec
+
+
 def load_runtime(processing, geometry):
+    # A module's current __file__ and checkout cannot authenticate cached code.
+    # Require a fresh interpreter; never reload or silently reuse scientific state.
+    require(not any(name.split(".")[0] in ("bat_analysis", "benchmark", "chirp_geometry")
+                    for name in sys.modules),
+            "preloaded scientific modules forbidden; use a fresh interpreter")
     # Source pins must pass before any detector/geometry import.
     processing = source_pin(processing, DETECTOR_SHA)
     geometry = source_pin(geometry, GEOMETRY_SHA)
     sys.path[:0] = [str(processing), str(geometry)]
+    # Keep the finder for lazy scientific imports during the complete one-shot run.
+    sys.meta_path.insert(0, _PinnedSourceFinder(processing, geometry))
     detector = importlib.import_module("bat_analysis.detection")
     bench = importlib.import_module("benchmark.reassignment_detector_seeds")
     geom = importlib.import_module("chirp_geometry")

@@ -56,8 +56,17 @@ Top-level schema (closed; no additional fields):
 
 Baseline detector SHA: `db919efb8db0bca3692385383762b50e9cd3ae16`.
 Geometry/laboratory SHA: `b26236c0d431c7c287e689c09ce95b6b2df83999`.
-Both must be clean source checkouts. Imports, including already loaded
-transitive production/geometry modules, must resolve inside these checkouts.
+Both must be clean source checkouts. Execution requires a fresh interpreter:
+any preloaded `bat_analysis`, `benchmark` or `chirp_geometry` module, including
+namespace packages and transitive modules, is rejected before imports. The
+current checkout and a module's `__file__` cannot authenticate cached code from
+an older revision. Fresh production/geometry imports and their transitive
+modules must all resolve inside the pinned checkouts; no reload fallback exists.
+A dedicated scientific import finder compiles the exact Python blobs from the
+pinned Git revisions, bypassing existing bytecode caches entirely. It remains
+active for lazy scientific imports throughout the run; sourceless/native files
+inside these scientific namespaces are refused. Existing sources and caches
+are never rewritten or deleted. External dependency versions are still reported.
 
 Fixed options:
 
