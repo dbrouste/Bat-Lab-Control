@@ -106,8 +106,16 @@ format. Only `source: manual`, `status: validated` chirps become references.
 Manual points must be finite, strictly time-ordered and within the declared WAV
 duration; silent filtering by the pinned scorer is rejected. A positive needs
 at least one reference and must not have `review_status: no_chirp`. A reliable
-negative requires explicit exhaustive review, `review_status: no_chirp`, and
-an empty chirp list. Unknown coverage is excluded, never relabeled negative.
+negative requires explicit exhaustive review and `review_status: no_chirp`.
+Its chirp list may be empty or retain only `source: automatic`, `status: draft`
+proposals with `edited` absent or strictly boolean false. Stored drafts are
+ignored as references; they neither establish negative coverage nor supply
+detector events. Manual entries (including pending or excluded ones), validated
+proposals, edited entries, unknown states/sources and malformed items remain
+contradictions and are rejected. This matches the historical laboratory
+`docs/REVIEWED_NEGATIVES.md` distinction between full-record human review and
+unvalidated automatic proposals, without changing any annotation bytes.
+Unknown coverage is excluded, never relabeled negative.
 
 ## Running
 

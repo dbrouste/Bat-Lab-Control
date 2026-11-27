@@ -133,7 +133,89 @@ class ProtocolTests(unittest.TestCase):
             b.references(doc, positive, bench)
 
 
+    def test_reviewed_negative_ignores_only_untouched_automatic_drafts(self):
+        row = protocol()["records"][1]
+        for edited in ("absent", False):
+            doc = annotation(row)
+            proposal = dict(chirp_id=7, source="automatic", status="draft",
+                            points=[dict(t_ms=-999, f_khz=-999)])
+            if edited != "absent":
+                proposal["edited"] = edited
+            doc["files"][row["annotation_key"]]["chirps"] = [proposal]
+            before = copy.deepcopy(doc)
+            _, bench = fake_runtime()
+            with self.subTest(edited=edited):
+                self.assertEqual(b.references(doc, row, bench), [])
+                self.assertEqual(doc, before)
+                bench._manual_annotations.assert_called_once_with(
+                    doc["files"][row["annotation_key"]])
+
+    def test_negative_draft_exception_rejects_human_or_ambiguous_entries(self):
+        row = protocol()["records"][1]
+        good = dict(source="automatic", status="draft")
+        invalid = [
+            None, "proposal", [],
+            dict(source="manual", status="draft"),
+            dict(source="manual", status="validated",
+                 annotation_quality=dict(status="excluded")),
+            dict(source="automatic", status="validated"),
+            dict(source="automatic", status="pending"),
+            dict(source="automatic", status=None),
+            dict(source="automatic"),
+            dict(status="draft"),
+            dict(source="unknown", status="draft"),
+            dict(source="automatic", status="draft", edited=True),
+            dict(source="automatic", status="draft", edited=0),
+            dict(source="automatic", status="draft", edited=None),
+            dict(source="automatic", status="draft", edited="false"),
+        ]
+        for bad in invalid:
+            doc = annotation(row)
+            doc["files"][row["annotation_key"]]["chirps"] = [good, bad]
+            before = copy.deepcopy(doc)
+            _, bench = fake_runtime()
+            with self.subTest(proposal=bad):
+                with self.assertRaisesRegex(ValueError, "conflicts"):
+                    b.references(doc, row, bench)
+                bench._manual_annotations.assert_not_called()
+                self.assertEqual(doc, before)
+
+    def test_automatic_drafts_do_not_establish_negative_coverage(self):
+        row = protocol()["records"][1]
+        doc = annotation(row)
+        doc["files"][row["annotation_key"]].update(review_status="unknown",
+            chirps=[dict(source="automatic", status="draft")])
+        _, bench = fake_runtime()
+        with self.assertRaisesRegex(ValueError, "conflicts"):
+            b.references(doc, row, bench)
+        bench._manual_annotations.assert_not_called()
+        declared = protocol()
+        declared["records"][1]["exhaustive_review"] = False
+        with self.assertRaises(ValueError):
+            b.validate_protocol(declared)
+
+
 class MeasurementTests(unittest.TestCase):
+    def test_negative_events_come_from_v4_not_stored_automatic_drafts(self):
+        row = protocol()["records"][1]
+        doc = annotation(row)
+        doc["files"][row["annotation_key"]]["chirps"] = [
+            dict(chirp_id=i, source="automatic", status="draft") for i in range(17)]
+        detector, bench = fake_runtime()
+        detector.detect_candidates_snr_blobs.return_value *= 2
+        before = copy.deepcopy(doc)
+        refs = b.references(doc, row, bench)
+        measured = b.measure(np.zeros(100), 1000, row, refs, detector, bench)
+        self.assertEqual(refs, [])
+        self.assertEqual((measured["references"], measured["matched"],
+                          measured["events"], measured["tracks"]), (0, 0, 2, 2))
+        summary = b.aggregate([dict(coverage=row["coverage"], duration_s=.1, **measured)])
+        self.assertEqual(summary["reviewed_negative_records"], 1)
+        self.assertEqual(summary["events_per_negative_record"], 2)
+        self.assertEqual(bench.track_reassigned_candidate.call_count, 2)
+        bench.ReferenceSNR.from_audio.assert_not_called()
+        self.assertEqual(doc, before)
+
     def test_calls_actual_production_interfaces_with_fixed_options(self):
         detector, bench = fake_runtime()
         row = protocol()["records"][0]
