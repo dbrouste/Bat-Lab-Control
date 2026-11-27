@@ -478,6 +478,13 @@ class IOTests(unittest.TestCase):
             self.execute()
         self.assertEqual(len(seen), 8)
 
+    def test_verified_json_rejects_nonfinite_literals_and_float_overflow(self):
+        path = self.root / "nonfinite.json"
+        for value in ("NaN", "Infinity", "-Infinity", "1e999", "-1e999"):
+            path.write_text('{"value":' + value + '}', encoding="utf-8")
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "nonfinite JSON"):
+                b.read_verified_json(path, b.sha256(path))
+
     def test_duplicate_protocol_keys_and_byte_limit_fail_before_runtime(self):
         raw = json.dumps(self.p)
         self.proto.write_text(raw[:-1] + ', "schema_version": 1}', encoding="utf-8")

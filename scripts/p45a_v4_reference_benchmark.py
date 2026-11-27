@@ -110,9 +110,13 @@ def read_verified_json(path, expected, limit=MAX_METADATA_BYTES, label="approved
         return result
     def constant(_):
         raise ValueError("nonfinite JSON constant")
+    def finite_float(text):
+        value = float(text)
+        require(math.isfinite(value), "nonfinite JSON number")
+        return value
     raw = read_verified_bytes(path, expected, limit, label)
     return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=pairs,
-                      parse_constant=constant)
+                      parse_constant=constant, parse_float=finite_float)
 
 
 def closed(value, fields):
