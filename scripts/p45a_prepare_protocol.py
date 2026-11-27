@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -17,7 +18,6 @@ from scripts import p45a_v4_reference_benchmark as b
 
 ROSTER_NAME = "p45a_membership.json"
 CANDIDATE_NAME = "p45a_protocol.candidate.json"
-HASH_FIELDS = ("wav_sha256", "annotation_sha256")
 ROW_FIELDS = ("record_id partition session_id recording_group session_evidence_ref "
               "wav annotation annotation_key coverage exhaustive_review review_ref duration_s")
 DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?\Z", re.I)
@@ -52,14 +52,14 @@ def candidate_shape(roster):
     return result
 
 
-def read_json(path):
+def read_json(raw):
     def unique_pairs(pairs):
         out = {}
         for key, value in pairs:
             b.require(key not in out, "duplicate JSON key")
             out[key] = value
         return out
-    return json.loads(path.read_text(encoding="utf-8-sig"),
+    return json.loads(raw.decode("utf-8-sig"),
                       object_pairs_hook=unique_pairs)
 
 
@@ -86,10 +86,20 @@ def prepare(roster_path, roster_sha, dataset, output):
               and not roster_path.is_relative_to(source),
               "separate explicitly authorized membership roster required")
     output = b.output_path(output, [dataset, roster_path, source])
-    b.require(roster_path.is_file() and roster_path.stat().st_size <= 32 * 1024 * 1024,
-              "missing or oversized roster")
-    b.require(b.sha256(roster_path) == roster_sha, "membership roster SHA mismatch")
-    candidate = candidate_shape(read_json(roster_path))
+    b.require(roster_path.is_file(), "missing roster")
+    roster_stat = roster_path.stat()
+    b.require(stat.S_ISREG(roster_stat.st_mode) and roster_stat.st_nlink == 1,
+              "regular non-hardlinked membership roster required")
+    b.require(roster_path.resolve(strict=True) == roster_path,
+              "membership roster identity/alias mismatch")
+    limit = 32 * 1024 * 1024
+    b.require(roster_stat.st_size <= limit, "oversized roster")
+    # Parse exactly the bounded bytes whose approved digest was verified.
+    with roster_path.open("rb") as handle:
+        raw = handle.read(limit + 1)
+    b.require(len(raw) <= limit, "oversized roster")
+    b.require(hashlib.sha256(raw).hexdigest() == roster_sha, "membership roster SHA mismatch")
+    candidate = candidate_shape(read_json(raw))
     b.require(b.sha256(roster_path) == roster_sha, "membership roster changed")
     b.require(dataset.is_dir() and dataset.resolve(strict=True) == dataset,
               "explicit nonredirected dataset root required")
