@@ -345,8 +345,23 @@ class P45aCadenceContracts(unittest.TestCase):
             BATLAB_P45A_GEOMETRY=str(root / "geometry"), BATLAB_CONTROL_STATE_DIR=str(state))
         module = SimpleNamespace(STATUS="p45a_v4_reference_descriptive_only", execute=Mock(),
             unredirected=lambda path: path.absolute(), validate_protocol=Mock(),
-            sha256=lambda path: "a"*64, fingerprint=Mock())
+            sha256=lambda path: "a"*64, fingerprint=Mock(), read_verified_json=Mock(return_value={}))
         return env, module, state / "p45a"
+
+    def test_protocol_consumption_mismatch_precedes_review_and_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env, module, state = self.fixture(root)
+            module.read_verified_json.side_effect = ValueError("approved protocol SHA mismatch")
+            with patch.dict(os.environ, env), patch.dict(sys.modules, {"scripts.p45a_v4_reference_benchmark": module}), \
+                 patch.object(p4, "run_cmd") as tests, patch.object(p4, "invoke_codex") as review:
+                with self.assertRaisesRegex(ValueError, "SHA mismatch"):
+                    p4.run_p45a(root, Path(sys.executable), self.task)
+            module.validate_protocol.assert_not_called()
+            module.execute.assert_not_called()
+            tests.assert_not_called()
+            review.assert_not_called()
+            self.assertFalse(state.exists())
 
     def test_independent_veto_precedes_any_real_execution_or_reservation(self):
         with tempfile.TemporaryDirectory() as tmp:

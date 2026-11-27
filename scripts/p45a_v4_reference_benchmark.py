@@ -11,6 +11,7 @@ import csv
 import hashlib
 import importlib
 import importlib.metadata
+import io
 import json
 import math
 import os
@@ -19,6 +20,7 @@ import platform
 import random
 import re
 import subprocess
+import stat
 import sys
 
 
@@ -68,6 +70,53 @@ def sha256(path):
         for block in iter(lambda: handle.read(1024 * 1024), b""):
             h.update(block)
     return h.hexdigest()
+
+
+
+MAX_METADATA_BYTES = 32 * 1024 * 1024
+MAX_AUDIO_BYTES = 1024 * 1024 * 1024
+
+
+def _verified_file_info(path, limit):
+    path = unredirected(path)
+    info = path.stat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
+            "regular non-hardlinked input required")
+    require(info.st_size <= limit, "scoped input exceeds byte limit")
+    return path, info
+
+
+def read_verified_bytes(path, expected, limit, label="scoped input"):
+    """Return the exact bounded bytes whose approved SHA was checked."""
+    fingerprint(expected)
+    path, before = _verified_file_info(path, limit)
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    _, after = _verified_file_info(path, limit)
+    require(len(raw) <= limit
+            and (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+            == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns),
+            "input changed during verified read")
+    require(hashlib.sha256(raw).hexdigest() == expected, label + " SHA mismatch")
+    return raw
+
+
+def read_verified_json(path, expected, limit=MAX_METADATA_BYTES, label="approved protocol"):
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            require(key not in result, "duplicate JSON key")
+            result[key] = value
+        return result
+    def constant(_):
+        raise ValueError("nonfinite JSON constant")
+    def finite_float(text):
+        value = float(text)
+        require(math.isfinite(value), "nonfinite JSON number")
+        return value
+    raw = read_verified_bytes(path, expected, limit, label)
+    return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=pairs,
+                      parse_constant=constant, parse_float=finite_float)
 
 
 def closed(value, fields):
@@ -394,14 +443,14 @@ def execute(protocol_path, protocol_sha, dataset, processing, geometry, output):
             "separate scoped p45a_protocol.json required; never open global manifests")
     output = output_path(output, [dataset, processing, geometry, protocol_path,
                                  Path(__file__).resolve().parents[1]])
-    require(sha256(protocol_path) == protocol_sha, "approved protocol SHA mismatch")
-    protocol = json.loads(protocol_path.read_text(encoding="utf-8"))
+    protocol = read_verified_json(protocol_path, protocol_sha)
     records = validate_protocol(protocol)
     # Verify every file before production import or audio decoding. No glob/rglob/walk.
     files = {}
     for row in records:
         for kind in ("wav", "annotation"):
             path = scoped_file(dataset, row, kind)
+            _verified_file_info(path, MAX_AUDIO_BYTES if kind == "wav" else MAX_METADATA_BYTES)
             require(sha256(path) == row[kind + "_sha256"], "scoped input SHA mismatch")
             files[row["record_id"], kind] = path
     detector, bench = load_runtime(processing, geometry)
@@ -413,10 +462,16 @@ def execute(protocol_path, protocol_sha, dataset, processing, geometry, output):
         if row["coverage"] == "unknown":
             rows.append(dict(**identity, state="excluded", reason="unknown_annotation_coverage"))
             continue
-        document = json.loads(files[row["record_id"], "annotation"].read_text(encoding="utf-8-sig"))
+        document = read_verified_json(files[row["record_id"], "annotation"],
+                                      row["annotation_sha256"], label="scoped input")
         manual = references(document, row, bench)
+        # SHA failures are fatal security failures, never ordinary exclusions.
+        audio_bytes = read_verified_bytes(files[row["record_id"], "wav"],
+                                          row["wav_sha256"], MAX_AUDIO_BYTES)
         try:
-            y, sr = sf.read(files[row["record_id"], "wav"], always_2d=False)
+            with io.BytesIO(audio_bytes) as verified_audio:
+                y, sr = sf.read(verified_audio, always_2d=False)
+            del audio_bytes
             outcome = measure(y, int(sr), row, manual, detector, bench)
         except (OSError, RuntimeError) as exc:
             outcome = dict(state="excluded", reason="execution_" + type(exc).__name__,
