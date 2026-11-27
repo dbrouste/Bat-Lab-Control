@@ -490,5 +490,32 @@ class ProtocolPreparationTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
 
+    def test_hardlinked_roster_rejected_before_read(self):
+        import os
+        self.roster_path.write_text(json.dumps(self.roster), encoding="utf-8")
+        expected = b.sha256(self.roster_path)
+        try:
+            os.link(self.roster_path, self.root / "membership-alias.json")
+        except OSError as exc:
+            self.skipTest("Hardlinks unavailable: " + str(exc))
+        with patch.object(Path, "open", side_effect=AssertionError("unexpected read")):
+            with self.assertRaisesRegex(ValueError, "non-hardlinked membership roster"):
+                self.prep.prepare(self.roster_path, expected, self.dataset, self.output)
+        self.assertFalse(self.output.exists())
+
+    def test_parsed_bytes_must_match_approved_digest(self):
+        import io
+        self.roster_path.write_text(json.dumps(self.roster), encoding="utf-8")
+        expected = b.sha256(self.roster_path)
+        modified = copy.deepcopy(self.roster)
+        modified["records"][0]["review_ref"] = "different_review"
+        with patch.object(Path, "open", return_value=io.BytesIO(json.dumps(modified).encode())), \
+             patch.object(self.prep, "checked_hash") as read_corpus:
+            with self.assertRaisesRegex(ValueError, "membership roster SHA mismatch"):
+                self.prep.prepare(self.roster_path, expected, self.dataset, self.output)
+            read_corpus.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
