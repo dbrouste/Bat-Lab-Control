@@ -62,6 +62,11 @@ namespace packages and transitive modules, is rejected before imports. The
 current checkout and a module's `__file__` cannot authenticate cached code from
 an older revision. Fresh production/geometry imports and their transitive
 modules must all resolve inside the pinned checkouts; no reload fallback exists.
+A dedicated scientific import finder compiles the exact Python blobs from the
+pinned Git revisions, bypassing existing bytecode caches entirely. It remains
+active for lazy scientific imports throughout the run; sourceless/native files
+inside these scientific namespaces are refused. Existing sources and caches
+are never rewritten or deleted. External dependency versions are still reported.
 
 Fixed options:
 

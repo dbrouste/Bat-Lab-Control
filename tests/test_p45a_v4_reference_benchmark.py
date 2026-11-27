@@ -530,7 +530,8 @@ class IOTests(unittest.TestCase):
         def imported(name):
             b.sys.modules[name] = modules[name]
             return modules[name]
-        with patch.dict(b.sys.modules, {}), patch.object(b, "source_pin", side_effect=lambda root, sha: root), \
+        with patch.dict(b.sys.modules, {}), patch.object(b.sys, "meta_path", list(b.sys.meta_path)), \
+             patch.object(b, "source_pin", side_effect=lambda root, sha: root), \
              patch.object(b.importlib, "import_module", side_effect=imported) as imports:
             self.assertEqual(b.load_runtime(self.processing, self.geometry),
                              (modules["bat_analysis.detection"], modules["benchmark.reassignment_detector_seeds"]))
@@ -547,6 +548,68 @@ class IOTests(unittest.TestCase):
              patch.object(b.importlib, "import_module", side_effect=imported):
             with self.assertRaisesRegex(ValueError, "unpinned transitive import"):
                 b.load_runtime(self.processing, self.geometry)
+
+
+
+    def test_pinned_git_sources_ignore_existing_unchecked_bytecode_including_lazy_imports(self):
+        import py_compile
+        modules = {
+            self.processing: {
+                "bat_analysis/__init__.py": "",
+                "bat_analysis/detection.py": 'MARKER = "pinned_detector"\n',
+                "bat_analysis/late.py": 'MARKER = "pinned_late"\n',
+                "benchmark/__init__.py": "",
+                "benchmark/reassignment_detector_seeds.py": 'MARKER = "pinned_benchmark"\n',
+            },
+            self.geometry: {
+                "chirp_geometry/__init__.py": 'PROTOCOL = "square_normals_v1"\nMARKER = "pinned_geometry"\n',
+            },
+        }
+        revisions, bytecode = {}, {}
+        for root, files in modules.items():
+            root.mkdir()
+            (root / ".gitignore").write_text("__pycache__/\n*.pyc\n", encoding="utf-8")
+            for name, code in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(code, encoding="utf-8")
+            def git(*args):
+                return b.subprocess.check_output(["git", "-C", str(root), *args],
+                    stderr=b.subprocess.DEVNULL, text=True).strip()
+            git("init", "-q")
+            git("add", "--", ".")
+            git("-c", "user.name=fictional", "-c", "user.email=fictional@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "-qm", "fictional pinned source")
+            revisions[root] = git("rev-parse", "HEAD")
+            for name, code in files.items():
+                if not code:
+                    continue
+                path = root / name
+                original = path.read_bytes()
+                path.write_text(code.replace("pinned_", "stale_"), encoding="utf-8")
+                cached = Path(py_compile.compile(str(path), doraise=True,
+                    invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH))
+                bytecode[cached] = cached.read_bytes()
+                path.write_bytes(original)
+            self.assertEqual(git("status", "--porcelain", "--untracked-files=all"), "")
+        # Prove the fixture exposes the actual -B/cache problem without importing it.
+        unsafe = b.importlib.machinery.SourceFileLoader("fictional_unsafe",
+            str(self.processing / "bat_analysis/detection.py")).get_code("fictional_unsafe")
+        namespace = {}
+        exec(unsafe, namespace)
+        self.assertEqual(namespace["MARKER"], "stale_detector")
+        with patch.dict(b.sys.modules, {}), patch.object(b.sys, "meta_path", list(b.sys.meta_path)), \
+             patch.object(b.sys, "path", list(b.sys.path)), \
+             patch.object(b, "DETECTOR_SHA", revisions[self.processing]), \
+             patch.object(b, "GEOMETRY_SHA", revisions[self.geometry]):
+            detector, bench = b.load_runtime(self.processing, self.geometry)
+            self.assertEqual(detector.MARKER, "pinned_detector")
+            self.assertEqual(bench.MARKER, "pinned_benchmark")
+            self.assertEqual(b.sys.modules["chirp_geometry"].MARKER, "pinned_geometry")
+            late = b.importlib.import_module("bat_analysis.late")
+            self.assertEqual(late.MARKER, "pinned_late")
+        for path, original in bytecode.items():
+            self.assertEqual(path.read_bytes(), original)
 
     def test_source_pin_before_import_and_no_import_on_failure(self):
         with patch.object(b, "source_pin", side_effect=ValueError("source drift")), \
