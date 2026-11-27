@@ -245,6 +245,11 @@ def source_pin(root, expected):
 
 
 def load_runtime(processing, geometry):
+    # A module's current __file__ and checkout cannot authenticate cached code.
+    # Require a fresh interpreter; never reload or silently reuse scientific state.
+    require(not any(name.split(".")[0] in ("bat_analysis", "benchmark", "chirp_geometry")
+                    for name in sys.modules),
+            "preloaded scientific modules forbidden; use a fresh interpreter")
     # Source pins must pass before any detector/geometry import.
     processing = source_pin(processing, DETECTOR_SHA)
     geometry = source_pin(geometry, GEOMETRY_SHA)

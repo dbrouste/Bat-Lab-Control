@@ -506,6 +506,48 @@ class IOTests(unittest.TestCase):
                 self.execute()
         runtime.assert_not_called()
 
+    def test_preloaded_scientific_modules_are_rejected_even_inside_pinned_root(self):
+        roots = (("bat_analysis", self.processing), ("bat_analysis.detection", self.processing),
+                 ("benchmark", self.processing), ("benchmark.reassignment_detector_seeds", self.processing),
+                 ("chirp_geometry", self.geometry), ("chirp_geometry.core", self.geometry))
+        for name, root in roots:
+            stale = SimpleNamespace(__file__=str(root / "cached.py"),
+                                    stale_revision="loaded_before_checkout_changed")
+            with self.subTest(name=name), patch.dict(b.sys.modules, {name: stale}), \
+                 patch.object(b, "source_pin") as pins, patch.object(b.importlib, "import_module") as imports:
+                with self.assertRaisesRegex(ValueError, "preloaded scientific modules"):
+                    b.load_runtime(self.processing, self.geometry)
+                pins.assert_not_called()
+                imports.assert_not_called()
+
+    def test_fresh_scientific_imports_use_verified_roots(self):
+        modules = {}
+        for name, root in (("bat_analysis.detection", self.processing),
+                           ("benchmark.reassignment_detector_seeds", self.processing),
+                           ("chirp_geometry", self.geometry)):
+            modules[name] = SimpleNamespace(__file__=str(root / (name.replace(".", "/") + ".py")),
+                                            PROTOCOL=b.OPTIONS["geometry_mode"])
+        def imported(name):
+            b.sys.modules[name] = modules[name]
+            return modules[name]
+        with patch.dict(b.sys.modules, {}), patch.object(b, "source_pin", side_effect=lambda root, sha: root), \
+             patch.object(b.importlib, "import_module", side_effect=imported) as imports:
+            self.assertEqual(b.load_runtime(self.processing, self.geometry),
+                             (modules["bat_analysis.detection"], modules["benchmark.reassignment_detector_seeds"]))
+            self.assertEqual(imports.call_count, 3)
+
+    def test_fresh_import_still_rejects_outside_transitive_scientific_module(self):
+        def imported(name):
+            root = self.geometry if name == "chirp_geometry" else self.processing
+            module = SimpleNamespace(__file__=str(root / "approved.py"), PROTOCOL=b.OPTIONS["geometry_mode"])
+            b.sys.modules[name] = module
+            b.sys.modules["bat_analysis.outside"] = SimpleNamespace(__file__=str(self.root / "outside.py"))
+            return module
+        with patch.dict(b.sys.modules, {}), patch.object(b, "source_pin", side_effect=lambda root, sha: root), \
+             patch.object(b.importlib, "import_module", side_effect=imported):
+            with self.assertRaisesRegex(ValueError, "unpinned transitive import"):
+                b.load_runtime(self.processing, self.geometry)
+
     def test_source_pin_before_import_and_no_import_on_failure(self):
         with patch.object(b, "source_pin", side_effect=ValueError("source drift")), \
              patch.object(b.importlib, "import_module") as imports:
