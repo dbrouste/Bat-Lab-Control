@@ -182,3 +182,57 @@ python -B -m unittest discover -s tests -p test_p4_cadence.py -v
 These use generated WAV/JSON fixtures and mocked production interfaces. They
 verify safety, arithmetic and wiring, and do not constitute a real V4 performance
 measurement or an independent review of this implementation.
+
+## Preparing a candidate from existing approved membership
+
+`scripts/p45a_prepare_protocol.py` is a deterministic preparation step only.
+It can run without Codex or the production detector and does not execute the
+benchmark. It must not be used to invent or rediscover cohort membership.
+
+Supply a separate `p45a_membership.json` from an authenticated source that
+contains **only** the explicitly authorized calibration/validation recording
+identities. Use the exact schema above, including authorization and baseline,
+but omit `wav_sha256` and `annotation_sha256` from every record. All other
+fields, including session/review evidence references, coverage, exhaustive
+review flag and duration, are mandatory declarations supplied by that source.
+The roster must not contain P3 membership, even as excluded rows. Never
+derive it by reading the global dataset manifest or recursing the corpus.
+
+Both physical partition paths must already exist and correspond to the
+authorized logical cohorts. If a logical validation cohort has no separate
+physical path, stop: prepare a separately reviewed scoped staging procedure
+from its explicit existing membership. Do not rename calibration as validation,
+discover data, create a new scientific split, or access P3 to solve this.
+
+Run from the controller checkout (paths below are illustrative):
+
+```powershell
+python -B -m scripts.p45a_prepare_protocol `
+  --roster C:\approved-scope\p45a_membership.json `
+  --roster-sha256 AUTHENTICATED_ROSTER_SHA256 `
+  --dataset C:\approved-dataset `
+  --output C:\approved-scope\candidate-run-001
+```
+
+The roster hash must come from the authenticated roster provenance; computing
+a hash locally does not establish approval. The preparation validates the
+entire roster schema and lexical paths before hashing any recording, reads
+only explicitly enumerated scoped files, rejects links, hardlinks, reserved
+device/alias paths, mismatched identities and duplicate content, and rechecks
+hashes before writing a fresh external output. It never interprets annotations,
+decodes audio, validates actual duration, verifies scientific checkout pins,
+or authenticates declarations. It does not establish P3 split isolation
+by inspecting P3. The input and output roots must be trusted and stable;
+this is not an OS-level isolation boundary against concurrent hostile changes.
+
+Outputs: `p45a_protocol.candidate.json` and `preflight_summary.json`.
+The candidate filename deliberately differs from the executable protocol
+filename. The summary explicitly denies activation and independent approval.
+Review the exact candidate bytes and their digest, verify the declarations,
+source pins and all remaining readiness requirements independently, then
+publish the approved bytes under the required `p45a_protocol.json` filename
+and configure trusted variables **only** after genuine approval. This tool
+does not set variables, close #111, dispatch a run, or authorize P4.5b–d.
+
+The existing P4.5a synthetic contract suite also exercises the preparation
+using fictional file bytes; it does not measure real detector performance.

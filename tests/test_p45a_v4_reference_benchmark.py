@@ -346,5 +346,176 @@ class IOTests(unittest.TestCase):
         runtime.assert_not_called()
 
 
+class ProtocolPreparationTests(unittest.TestCase):
+    """Fictional bytes only; preparation never decodes audio or imports V4."""
+
+    def setUp(self):
+        from scripts import p45a_prepare_protocol as prep
+        self.prep = prep
+        self.tmp = tempfile.TemporaryDirectory(prefix="p45a-preparation-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.dataset = self.root / "scoped"
+        self.dataset.mkdir()
+        self.roster_path = self.root / prep.ROSTER_NAME
+        self.output = self.root / "candidate"
+        self.roster = protocol()
+        for row in self.roster["records"]:
+            for kind in ("wav", "annotation"):
+                del row[kind + "_sha256"]
+                path = self.dataset / row[kind]
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes((kind + ":" + row["record_id"]).encode())
+        # Unrelated data are deliberately present but must never be read.
+        (self.dataset / "test").mkdir()
+        (self.dataset / "test" / "secret.wav").write_bytes(b"unrelated")
+        (self.dataset / "manifest.csv").write_bytes(b"unrelated")
+
+    def run_preparation(self):
+        self.roster_path.write_text(json.dumps(self.roster), encoding="utf-8")
+        return self.prep.prepare(self.roster_path, b.sha256(self.roster_path),
+                                 self.dataset, self.output)
+
+    def test_candidate_hashes_and_no_activation(self):
+        with patch.object(b, "load_runtime", side_effect=AssertionError("runtime")), \
+             patch.object(Path, "glob", side_effect=AssertionError("discovery")), \
+             patch.object(Path, "rglob", side_effect=AssertionError("discovery")), \
+             patch.object(b, "sha256", wraps=b.sha256) as hashes:
+            summary = self.run_preparation()
+        candidate_path = self.output / self.prep.CANDIDATE_NAME
+        candidate = json.loads(candidate_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(b.validate_protocol(candidate)), 12)
+        self.assertEqual(summary["records_by_partition"], dict(calibration=6, validation=6))
+        self.assertEqual(summary["candidate_sha256"], b.sha256(candidate_path))
+        self.assertFalse(summary["activation_authorized"])
+        self.assertFalse(summary["independent_approval_verified"])
+        self.assertFalse(summary["benchmark_executed"])
+        self.assertFalse((self.output / "p45a_protocol.json").exists())
+        allowed = {self.roster_path, candidate_path}
+        for row in candidate["records"]:
+            for kind in ("wav", "annotation"):
+                p = self.dataset / row[kind]
+                allowed.add(p)
+                self.assertEqual(row[kind + "_sha256"], b.sha256(p))
+        self.assertTrue(all(Path(call.args[0]) in allowed for call in hashes.call_args_list))
+
+    def test_missing_validation_or_bad_last_member_precedes_corpus_io(self):
+        original = copy.deepcopy(self.roster)
+        mutations = [
+            lambda p: p.update(records=[r for r in p["records"] if r["partition"] == "calibration"]),
+            lambda p: p["records"][-1].update(partition="test"),
+            lambda p: p["records"][-1].update(wav="validation/wav/../p3/a.wav"),
+            lambda p: p["records"][-1].update(wav="validation/wav/CON.wav", annotation_key="CON.wav"),
+            lambda p: p["records"][-1].update(wav="validation/wav/TEST~1.wav", annotation_key="TEST~1.wav"),
+            lambda p: p["records"][-1].update(session_id=p["records"][0]["session_id"]),
+            lambda p: p["records"][-1].update(coverage="exhaustive_no_chirp", exhaustive_review=False),
+        ]
+        for mutate in mutations:
+            self.roster = copy.deepcopy(original)
+            mutate(self.roster)
+            with self.subTest(mutate=mutate), patch.object(self.prep, "checked_hash") as io:
+                with self.assertRaises(ValueError):
+                    self.run_preparation()
+                io.assert_not_called()
+                self.assertFalse(self.output.exists())
+
+    def test_real_duplicate_wav_content_rejected(self):
+        a, z = self.roster["records"][0], self.roster["records"][-1]
+        (self.dataset / z["wav"]).write_bytes((self.dataset / a["wav"]).read_bytes())
+        with self.assertRaisesRegex(ValueError, "duplicate/leaking wav_sha256"):
+            self.run_preparation()
+        self.assertFalse(self.output.exists())
+
+    def test_real_annotation_content_split_leakage(self):
+        a, z = self.roster["records"][0], self.roster["records"][-1]
+        (self.dataset / z["annotation"]).write_bytes((self.dataset / a["annotation"]).read_bytes())
+        with self.assertRaisesRegex(ValueError, "annotation content split leakage"):
+            self.run_preparation()
+        self.assertFalse(self.output.exists())
+
+    def test_roster_pin_and_wrong_name_rejected_before_corpus_io(self):
+        self.roster_path.write_text(json.dumps(self.roster), encoding="utf-8")
+        with patch.object(self.prep, "checked_hash") as io:
+            with self.assertRaisesRegex(ValueError, "roster SHA mismatch"):
+                self.prep.prepare(self.roster_path, "0" * 64, self.dataset, self.output)
+            with self.assertRaisesRegex(ValueError, "membership roster"):
+                self.prep.prepare(self.dataset / "manifest.csv", "0" * 64, self.dataset, self.output)
+            io.assert_not_called()
+
+    def test_duplicate_json_key_rejected(self):
+        self.roster_path.write_text('{"schema_version":1,"schema_version":1}', encoding="utf-8")
+        with patch.object(self.prep, "checked_hash") as io:
+            with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
+                self.prep.prepare(self.roster_path, b.sha256(self.roster_path), self.dataset, self.output)
+            io.assert_not_called()
+
+    def test_scoped_mutation_and_missing_file_do_not_publish(self):
+        original = self.prep.checked_hash
+        n = len(self.roster["records"]) * 2
+        count = 0
+
+        def changed(root, row, kind):
+            nonlocal count
+            count += 1
+            if count == n + 1:
+                (root / row[kind]).write_bytes(b"changed")
+            return original(root, row, kind)
+
+        with patch.object(self.prep, "checked_hash", side_effect=changed):
+            with self.assertRaisesRegex(ValueError, "changed during preparation"):
+                self.run_preparation()
+        self.assertFalse(self.output.exists())
+        (self.dataset / self.roster["records"][0]["wav"]).unlink()
+        with self.assertRaisesRegex(ValueError, "missing scoped input"):
+            self.run_preparation()
+        self.assertFalse(self.output.exists())
+
+    def test_output_overlap_and_reuse_refused(self):
+        for path in (self.dataset / "candidate", self.root):
+            self.output = path
+            with patch.object(self.prep, "checked_hash") as io:
+                with self.assertRaises(ValueError):
+                    self.run_preparation()
+                io.assert_not_called()
+
+    def test_hardlink_refusal(self):
+        import os
+        row = self.roster["records"][0]
+        try:
+            os.link(self.dataset / row["wav"], self.root / "alias.wav")
+        except OSError as exc:
+            self.skipTest("Hardlinks unavailable: " + str(exc))
+        with self.assertRaisesRegex(ValueError, "non-hardlinked"):
+            self.run_preparation()
+        self.assertFalse(self.output.exists())
+
+
+    def test_hardlinked_roster_rejected_before_read(self):
+        import os
+        self.roster_path.write_text(json.dumps(self.roster), encoding="utf-8")
+        expected = b.sha256(self.roster_path)
+        try:
+            os.link(self.roster_path, self.root / "membership-alias.json")
+        except OSError as exc:
+            self.skipTest("Hardlinks unavailable: " + str(exc))
+        with patch.object(Path, "open", side_effect=AssertionError("unexpected read")):
+            with self.assertRaisesRegex(ValueError, "non-hardlinked membership roster"):
+                self.prep.prepare(self.roster_path, expected, self.dataset, self.output)
+        self.assertFalse(self.output.exists())
+
+    def test_parsed_bytes_must_match_approved_digest(self):
+        import io
+        self.roster_path.write_text(json.dumps(self.roster), encoding="utf-8")
+        expected = b.sha256(self.roster_path)
+        modified = copy.deepcopy(self.roster)
+        modified["records"][0]["review_ref"] = "different_review"
+        with patch.object(Path, "open", return_value=io.BytesIO(json.dumps(modified).encode())), \
+             patch.object(self.prep, "checked_hash") as read_corpus:
+            with self.assertRaisesRegex(ValueError, "membership roster SHA mismatch"):
+                self.prep.prepare(self.roster_path, expected, self.dataset, self.output)
+            read_corpus.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
