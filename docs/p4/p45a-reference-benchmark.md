@@ -180,6 +180,20 @@ missing outcomes are listed but cannot remove missingness bias; the bootstrap
 does not establish independence, population coverage or generalization.
 No P3 split-isolation claim is made by inspecting embargoed membership.
 
+### Verified byte consumption
+
+The protocol and each annotation are parsed from the exact bounded byte buffer
+whose approved SHA-256 was verified. Audio is decoded only from a verified
+in-memory buffer, never by reopening its path after a separate hash pass.
+All input hashes still pass before production imports; per-record verification
+precedes parsing/decoding again. A consumed-byte SHA mismatch stops execution,
+rather than becoming a measurement exclusion. Final path/hash checks remain.
+Regular files without hardlinks or redirected ancestors are required.
+Metadata is bounded to 32 MiB per file and WAV buffers to 1 GiB per recording;
+oversized approved inputs are refused before runtime import, not truncated.
+Input roots must remain trusted and stable; these checks do not provide OS
+isolation against a hostile actor concurrently changing filesystem namespaces.
+
 Run deterministic source-only checks:
 
 ```powershell

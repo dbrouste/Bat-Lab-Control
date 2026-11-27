@@ -538,16 +538,16 @@ def run_p45a(root, python, task):
         raise ValueError("P4.5a implementation must be installed by a separate technical PR")
     from scripts.p45a_v4_reference_benchmark import (
         STATUS, execute, unredirected, validate_protocol, sha256, fingerprint,
+        read_verified_json,
     )
     # No protocol/WAV/annotation read before scope identity checks.
     protocol = unredirected(Path(os.environ["BATLAB_P45A_PROTOCOL"]))
     dataset = unredirected(Path(os.environ["BATLAB_P45A_DATASET"]))
     scope_sha = os.environ["BATLAB_P45A_PROTOCOL_SHA256"]
     fingerprint(scope_sha)
-    if (protocol.name != "p45a_protocol.json" or protocol.is_relative_to(dataset)
-            or sha256(protocol) != scope_sha):
+    if protocol.name != "p45a_protocol.json" or protocol.is_relative_to(dataset):
         raise ValueError("P4.5a scoped protocol identity mismatch")
-    validate_protocol(json.loads(protocol.read_text(encoding="utf-8")))
+    validate_protocol(read_verified_json(protocol, scope_sha))
     state = unredirected(Path(os.environ["BATLAB_CONTROL_STATE_DIR"]) / "p45a")
     if state.exists():
         raise ValueError("P4.5a already attempted; no automatic replay after failure/partial execution")

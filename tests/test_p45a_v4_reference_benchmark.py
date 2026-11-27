@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import io
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -376,6 +377,121 @@ class IOTests(unittest.TestCase):
         audio.assert_not_called()
         self.assertFalse((self.root / "report").exists())
 
+    def test_protocol_parses_verified_bytes_without_reopening_text(self):
+        approved = copy.deepcopy(self.p)
+        replacement = copy.deepcopy(self.p)
+        replacement["authorization"]["approved_by"] = "unapproved_replacement"
+        original = Path.read_text
+        def untrusted_text(path, *args, **kwargs):
+            if path == self.proto:
+                return json.dumps(replacement)
+            return original(path, *args, **kwargs)
+        with patch.object(Path, "read_text", untrusted_text), \
+             patch.object(b, "validate_protocol", wraps=b.validate_protocol) as validate, \
+             patch.object(b, "load_runtime", return_value=fake_runtime()), \
+             patch.object(b, "source_pin"):
+            self.execute()
+        validate.assert_called_once_with(approved)
+
+    def test_protocol_changed_verified_buffer_rejected_before_corpus(self):
+        changed = copy.deepcopy(self.p)
+        changed["authorization"]["approved_by"] = "unapproved_replacement"
+        bad_bytes = json.dumps(changed).encode()
+        original = Path.open
+        def replaced(path, *args, **kwargs):
+            if path == self.proto and args and args[0] == "rb":
+                return io.BytesIO(bad_bytes)
+            return original(path, *args, **kwargs)
+        with patch.object(Path, "open", replaced), patch.object(b, "scoped_file") as corpus, \
+             patch.object(b, "load_runtime") as runtime, patch.object(sf, "read") as audio:
+            with self.assertRaisesRegex(ValueError, "approved protocol SHA mismatch"):
+                self.execute()
+        corpus.assert_not_called()
+        runtime.assert_not_called()
+        audio.assert_not_called()
+        self.assertFalse((self.root / "report").exists())
+
+    def test_annotation_swap_restored_on_audio_read_is_rejected(self):
+        row = sorted(self.p["records"], key=lambda r: (r["partition"], r["record_id"]))[0]
+        target = self.dataset / row["annotation"]
+        original = target.read_bytes()
+        altered = annotation(row)
+        altered["files"][row["annotation_key"]]["chirps"] = [
+            dict(source="automatic", status="draft")]
+        def runtime(*args):
+            target.write_text(json.dumps(altered), encoding="utf-8")
+            return fake_runtime()
+        original_read = sf.read
+        def restore_on_decode(*args, **kwargs):
+            result = original_read(*args, **kwargs)
+            target.write_bytes(original)
+            return result
+        try:
+            with patch.object(b, "load_runtime", side_effect=runtime), \
+                 patch.object(sf, "read", side_effect=restore_on_decode) as decode, \
+                 patch.object(b, "source_pin"):
+                with self.assertRaisesRegex(ValueError, "scoped input SHA mismatch"):
+                    self.execute()
+            decode.assert_not_called()
+            self.assertFalse((self.root / "report").exists())
+        finally:
+            target.write_bytes(original)
+
+    def test_audio_swap_restored_during_decode_is_rejected(self):
+        row = sorted(self.p["records"], key=lambda r: (r["partition"], r["record_id"]))[0]
+        target = self.dataset / row["wav"]
+        original = target.read_bytes()
+        replacement = self.root / "replacement.wav"
+        sf.write(replacement, np.ones(1000) * .42, 10000, subtype="FLOAT")
+        bad_bytes = replacement.read_bytes()
+        def runtime(*args):
+            target.write_bytes(bad_bytes)
+            return fake_runtime()
+        original_read = sf.read
+        def restore_after_decode(*args, **kwargs):
+            result = original_read(*args, **kwargs)
+            target.write_bytes(original)
+            return result
+        try:
+            with patch.object(b, "load_runtime", side_effect=runtime), \
+                 patch.object(sf, "read", side_effect=restore_after_decode) as decode, \
+                 patch.object(b, "source_pin"):
+                with self.assertRaisesRegex(ValueError, "scoped input SHA mismatch"):
+                    self.execute()
+            decode.assert_not_called()
+            self.assertFalse((self.root / "report").exists())
+        finally:
+            target.write_bytes(original)
+
+    def test_decoder_receives_only_verified_memory_buffer(self):
+        original_read = sf.read
+        seen = []
+        def decode(stream, *args, **kwargs):
+            self.assertIsInstance(stream, io.BytesIO)
+            raw = stream.getvalue()
+            self.assertIn(hashlib.sha256(raw).hexdigest(),
+                          {r["wav_sha256"] for r in self.p["records"]})
+            seen.append(stream)
+            return original_read(stream, *args, **kwargs)
+        with patch.object(b, "load_runtime", return_value=fake_runtime()), \
+             patch.object(b, "source_pin"), patch.object(sf, "read", side_effect=decode):
+            self.execute()
+        self.assertEqual(len(seen), 8)
+
+    def test_duplicate_protocol_keys_and_byte_limit_fail_before_runtime(self):
+        raw = json.dumps(self.p)
+        self.proto.write_text(raw[:-1] + ', "schema_version": 1}', encoding="utf-8")
+        self.sha = b.sha256(self.proto)
+        with patch.object(b, "load_runtime") as runtime:
+            with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
+                self.execute()
+        runtime.assert_not_called()
+        self.save()
+        with patch.object(b, "MAX_AUDIO_BYTES", 1), patch.object(b, "load_runtime") as runtime:
+            with self.assertRaisesRegex(ValueError, "byte limit"):
+                self.execute()
+        runtime.assert_not_called()
+
     def test_input_hash_drift_stops_before_detector(self):
         (self.dataset / self.p["records"][0]["wav"]).write_bytes(b"changed")
         with patch.object(b, "load_runtime") as runtime:
@@ -398,8 +514,10 @@ class IOTests(unittest.TestCase):
 
     def test_post_evaluation_mutation_prevents_report(self):
         detector, bench = fake_runtime()
+        consumed = sorted(self.p["records"], key=lambda r: (r["partition"], r["record_id"]))[0]
         def mutate(*args, **kwargs):
-            (self.dataset / self.p["records"][0]["wav"]).write_bytes(b"changed")
+            # Mutate a WAV only after its verified buffer has already been decoded.
+            (self.dataset / consumed["wav"]).write_bytes(b"changed")
             return [dict(time_mid=.015, peak_freq_hz=25000.)]
         detector.detect_candidates_snr_blobs.side_effect = mutate
         with patch.object(b, "load_runtime", return_value=(detector, bench)), patch.object(b, "source_pin"):
