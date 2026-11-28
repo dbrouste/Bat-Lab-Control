@@ -22,6 +22,9 @@ from ai_quota.runtime import QuotaDeferred
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_production_review_identity_covers_existing_source_files(self):
+        root=Path(runtime.__file__).resolve().parents[1]
+        self.assertEqual(len(runtime.code_identity(root)),64)
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name)

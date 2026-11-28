@@ -23,7 +23,7 @@ REVIEWED_FILES = ('scripts/p45b_scope.py','scripts/p45b_diagnostic.py','scripts/
     'scripts/p4_authorization.py','scripts/p4_policy.py','scripts/p4_technical.py',
     'scripts/p4_source_worker.py','scripts/run-p4-cadence.py')
 REVIEWED_FILES += ('scripts/p45a_v4_reference_benchmark.py','ai_quota/engine.py','ai_quota/provider.py',
-                  'ai_quota/runtime.py','ai_quota/telemetry.py','control_queue/development.py','control_queue/controller.py')
+                  'ai_quota/runtime.py','control_queue/development.py','control_queue/controller.py')
 REVIEWED_FILES += ('scripts/p45b_io.py',)
 REVIEWED_FILES += ('scripts/p45b_sources.py',)
 ARTIFACT_MARKER='P45B_ARTIFACT_V1:'
