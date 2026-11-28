@@ -87,6 +87,11 @@ def approval(api, action, **evidence):
     return authorize("p45b", action, approval_open=verified_approval(issue), **evidence).allowed
 
 
+def require_permission(api, action):
+    if not approval(api, action):
+        raise DeploymentBlocked("task authorization unavailable or revoked for " + action)
+
+
 def publish(api, repo, task, base, evidence):
     if not approval(api, "technical_merge", independent_review=True, tests_verified=True):
         raise ValueError("technical publication authorization revoked")
@@ -231,6 +236,7 @@ def run_cycle(api, *, publish_enabled=True):
             worker = SourceWorker(repo, worker_dir)
             worker.probe()
             if evidence["stage"] == "generate":
+                require_permission(api, "source_development")
                 with admission(identity + ":generate"):
                     worker.generate(PROMPT, worker_dir / "generation.txt")
                 evidence["stage"] = "test"
@@ -240,6 +246,7 @@ def run_cycle(api, *, publish_enabled=True):
                 before = check_patch(api, repo, task, base)
                 worker.temp.mkdir()
                 worker.probe(review=True)
+                require_permission(api, "synthetic_tests")
                 queue.update(identity, "TESTING")
                 try:
                     # Include controller-owned acceptance tests; generated tests
@@ -255,6 +262,7 @@ def run_cycle(api, *, publish_enabled=True):
                         raise RuntimeError("synthetic tests failed after two repairs")
                     queue.update(identity, "REPAIRING")
                     worker.probe(review=False)
+                    require_permission(api, "source_development")
                     with admission(identity + ":repair"):
                         evidence["repairs"] = repairs + 1
                         queue.update(identity, "REPAIRING", evidence=evidence)
@@ -270,6 +278,7 @@ def run_cycle(api, *, publish_enabled=True):
             worker.temp.mkdir()
             worker.verified = False
             worker.probe(review=True)
+            require_permission(api, "source_review")
             with admission(identity + ":review"):
                 review = worker.generate(
                     "Independently review scripts/p45b_preflight.py and tests/test_p45b_preflight.py. "

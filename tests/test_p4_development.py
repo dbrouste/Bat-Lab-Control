@@ -197,6 +197,18 @@ class CycleTests(unittest.TestCase):
         worker.assert_not_called()
         quota.assert_not_called()
 
+    def test_revocation_between_claim_and_action_prevents_ai(self):
+        fake = Mock()
+        fake.temp = self.state / "unused-worker-temp"
+        with patch.object(technical, "approval", side_effect=[True, True, True, False]), \
+             patch.object(technical, "SourceWorker", return_value=fake), \
+             patch.object(technical, "admission") as quota:
+            with self.assertRaisesRegex(technical.DeploymentBlocked, "revoked"):
+                technical.run_cycle(self.api)
+        self.assertEqual(self.row()["state"], "BLOCKED_HUMAN")
+        fake.generate.assert_not_called()
+        quota.assert_not_called()
+
     def test_unknown_quota_wait_resumes_without_existing_directory_block(self):
         fake = Mock()
         fake.temp = self.state / "fake-temp"
