@@ -12,7 +12,9 @@ class AuthorizationTests(unittest.TestCase):
             self.assertTrue(authorize("p45b", action, approval_open=True).allowed)
     def test_merge_requires_review(self):
         self.assertFalse(authorize("p45b", "technical_merge", approval_open=True).allowed)
-        self.assertTrue(authorize("p45b", "technical_merge", approval_open=True, independent_review=True).allowed)
+        self.assertFalse(authorize("p45b", "technical_merge", approval_open=True, independent_review=True).allowed)
+        self.assertTrue(authorize("p45b", "technical_merge", approval_open=True,
+                                  independent_review=True, tests_verified=True).allowed)
     def test_scientific_requires_all_evidence(self):
         for blocked in (False, True):
             for preflight in (False, True):

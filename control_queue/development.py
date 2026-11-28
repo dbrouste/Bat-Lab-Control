@@ -1,0 +1,130 @@
+"""Durable development tasks; controller-owned definitions, no executable payloads.
+
+Shares the existing queue's SQLite transaction boundary. Workers must hold the
+OS lock for the entire cycle, including publication and supervision operations.
+"""
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import time
+
+from .controller import Queue
+from .schema import digest
+
+STATES = frozenset(("PENDING", "READY", "RUNNING", "TESTING", "REPAIRING",
+                    "REVIEWING", "WAITING_FOR_QUOTA", "WAITING_FOR_RUNNER",
+                    "BLOCKED_HUMAN", "COMPLETED", "FAILED"))
+
+
+class DevelopmentQueue(Queue):
+    def __init__(self, database):
+        super().__init__(database)
+        with self.transaction() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS development_tasks (
+                id TEXT PRIMARY KEY, definition TEXT NOT NULL, digest TEXT NOT NULL,
+                state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+                retry_at REAL NOT NULL DEFAULT 0, last_error TEXT,
+                evidence TEXT NOT NULL DEFAULT '{}')""")
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS one_development_worker
+                ON development_tasks((1)) WHERE state IN
+                ('RUNNING','TESTING','REPAIRING','REVIEWING')""")
+
+    def register(self, task):
+        required = {"id", "description", "priority", "dependencies", "permissions", "success"}
+        if (not required <= task.keys() or type(task["priority"]) is not int
+                or not task["success"] or not task["permissions"]):
+            raise ValueError("incomplete task definition")
+        encoded = json.dumps(task, sort_keys=True)
+        identity = digest(task)
+        with self.transaction() as db:
+            old = db.execute("SELECT digest FROM development_tasks WHERE id=?", (task["id"],)).fetchone()
+            if old and old["digest"] != identity:
+                raise ValueError("task definition drift requires a new task id")
+            db.execute("INSERT OR IGNORE INTO development_tasks(id,definition,digest,state) VALUES (?,?,?,'PENDING')",
+                       (task["id"], encoded, identity))
+
+    def get(self, identity):
+        with self.transaction() as db:
+            row = db.execute("SELECT * FROM development_tasks WHERE id=?", (identity,)).fetchone()
+            if row is None:
+                raise KeyError(identity)
+            result = dict(row)
+            result["definition"] = json.loads(result["definition"])
+            result["evidence"] = json.loads(result["evidence"])
+            return result
+
+    def claim(self, allowed, *, now=None):
+        now = time.time() if now is None else now
+        with self.transaction() as db:
+            if db.execute("SELECT 1 FROM development_tasks WHERE state IN ('RUNNING','TESTING','REPAIRING','REVIEWING')").fetchone():
+                return None
+            completed = {r[0] for r in db.execute("SELECT id FROM development_tasks WHERE state='COMPLETED'")}
+            rows = db.execute("SELECT * FROM development_tasks WHERE state IN ('PENDING','READY','WAITING_FOR_QUOTA','WAITING_FOR_RUNNER') AND retry_at<=?", (now,)).fetchall()
+            rows = sorted(rows, key=lambda r: (-json.loads(r["definition"])["priority"], r["id"]))
+            for row in rows:
+                task = json.loads(row["definition"])
+                if not set(task["dependencies"]) <= completed or not allowed(task):
+                    continue
+                db.execute("UPDATE development_tasks SET state='RUNNING',attempts=attempts+1 WHERE id=?", (row["id"],))
+                self.event(db, row["id"], "RUNNING", {}, now)
+                return task
+        return None
+
+    def update(self, identity, state, *, error=None, retry_at=0, evidence=None):
+        if state not in STATES:
+            raise ValueError("unknown development state")
+        with self.transaction() as db:
+            row = db.execute("SELECT state,evidence FROM development_tasks WHERE id=?", (identity,)).fetchone()
+            if row is None:
+                raise KeyError(identity)
+            if row["state"] == "COMPLETED":
+                raise ValueError("completed tasks are immutable")
+            merged = json.loads(row["evidence"])
+            merged.update(evidence or {})
+            db.execute("UPDATE development_tasks SET state=?,retry_at=?,last_error=?,evidence=? WHERE id=?",
+                       (state, retry_at, error, json.dumps(merged, sort_keys=True), identity))
+            self.event(db, identity, state, {"error": error}, time.time())
+
+    def recover(self):
+        # Only call while holding cycle_lock. A dead controller can leave child
+        # processes alive; never restart an uncertain AI worker automatically.
+        with self.transaction() as db:
+            db.execute("UPDATE development_tasks SET state='BLOCKED_HUMAN',last_error='interrupted worker; verify descendants and quota reservation' WHERE state IN ('RUNNING','TESTING','REPAIRING','REVIEWING')")
+
+
+@contextmanager
+def cycle_lock(path):
+    """Kernel-owned lock, automatically released on controller death."""
+    handle = Path(path).open("a+b")
+    locked = False
+    try:
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0, 2)
+            if handle.tell() == 0:
+                handle.write(b"0")
+                handle.flush()
+            handle.seek(0)
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                locked = True
+            except OSError:
+                pass
+        else:
+            import fcntl
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+            except BlockingIOError:
+                pass
+        yield locked
+    finally:
+        if locked:
+            handle.seek(0)
+            if os.name == "nt":
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+        handle.close()

@@ -5,7 +5,13 @@ on:
     branches: [main]
     paths:
       - 'scripts/run-p4-cadence.py'
-      - 'tests/test_p4_cadence.py'
+      - 'scripts/run-p4-contract-tests.py'
+      - 'scripts/p4*.py'
+      - 'tests/test_p4*.py'
+      - 'control_queue/**'
+      - 'ai_quota/**'
+      - '.github/workflows/p4-ten-minute-loop.yml'
+      - '.gitattributes'
       - '.github/workflows/p4-cadence-contracts.yml'
 
 permissions:
@@ -29,5 +35,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           & python -B -m py_compile .\scripts\run-p4-cadence.py .\tests\test_p4_cadence.py
           if ($LASTEXITCODE -ne 0) { throw 'P4 syntax verification failed' }
-          & python -B -m unittest discover -s tests -p test_p4_cadence.py -v
+          & python -B scripts/run-p4-contract-tests.py
           if ($LASTEXITCODE -ne 0) { throw 'P4 controller safety contracts failed' }
+          & python -B scripts/run-control-tests.py
+          if ($LASTEXITCODE -ne 0) { throw 'Quota and request queue contracts failed' }

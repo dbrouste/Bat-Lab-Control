@@ -60,7 +60,7 @@ jobs:
           if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
             throw 'Laboratory Python interpreter unavailable'
           }
-          & $python -B -m unittest discover -s tests -p test_p4_cadence.py -v
+          & $python -B scripts/run-p4-contract-tests.py
           if ($LASTEXITCODE -ne 0) {
             Write-Warning 'P4 scheduler safety contracts failed; enter controlled recovery/issue stage'
             "P4_PREFLIGHT_FAILURE=$LASTEXITCODE" | Out-File -FilePath "$env:RUNNER_TEMP\p4-preflight-failure.flag" -Encoding ascii
@@ -80,5 +80,7 @@ jobs:
           # Deterministic technical checks run even while science is paused.
           & $python -B .\scripts\run-p4-cadence.py --technical-checks
           if ($LASTEXITCODE -ne 0) { throw 'P4 technical checks failed; scientific execution refused' }
+          & $python -B .\scripts\run-p4-cadence.py --technical-development
+          if ($LASTEXITCODE -ne 0) { throw 'P4 technical development stopped; inspect persistent task state' }
           & $python -B .\scripts\run-p4-cadence.py
           if ($LASTEXITCODE -ne 0) { throw 'P4 safe-stop: check private blocker issue' }

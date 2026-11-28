@@ -279,7 +279,7 @@ class P4CadenceContracts(unittest.TestCase):
 class P45aCadenceContracts(unittest.TestCase):
     task = p4.TASKS[-1]
 
-    def test_real_benchmark_never_uses_generation_or_synthetic_fallback(self):
+    def test_completed_benchmark_never_replays_after_global_unlock(self):
         with tempfile.TemporaryDirectory() as tmp:
             python = Path(tmp) / ".venv/Scripts/python.exe"
             python.parent.mkdir(parents=True)
@@ -291,8 +291,7 @@ class P45aCadenceContracts(unittest.TestCase):
                  patch.object(p4, "invoke_codex") as generation, \
                  patch.object(p4, "push_and_merge") as publish:
                 p4.run()
-            benchmark.assert_called_once()
-            self.assertEqual(benchmark.call_args.args[2]["id"], "p45a")
+            benchmark.assert_not_called()
             generation.assert_not_called()
             publish.assert_not_called()
         with self.assertRaisesRegex(ValueError, "separately authorized"):
