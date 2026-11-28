@@ -17,7 +17,7 @@ only the one-shot P4.5b supervisor is reachable from the science lane.
   checks are controller-safety and workflow-security. No force pushes, deletion
   or PR bypass. External-contributor approval is required for every contribution.
 - Dedicated policy credential probe succeeded in run `46123759333`, with no
-  credential value printed. An earlier intentionally refused SHA mismatch run
+  credential value printed. An earlier SHA mismatch run
   `46123722785` never reached the credential step.
 - Native writer/read-only canaries, sealed scientific imports, production-library
   imports, actual frozen V4 detection/tracking on a fictional chirp, acoustic
@@ -42,6 +42,24 @@ one controlled technical cycle, inspect persistent task and quota receipts,
 then close #123 only after guard verification and admit the calibration-only
 diagnostic once. A started scientific receipt prohibits partial replay. No
 P4.5a replay, P3, validation data, threshold tuning, variants, or P4.5c/d.
+
+### First real production cycle and corrective PR #126
+
+PR #125 merged through enforced protections as
+`5e0748f6102a8b04b1e4f25ffe5bf4e71498db8e` after exact-head runs
+`46127230222` (controller-safety) and `46127230095` (workflow-security) passed.
+The ten-minute cadence was activated and one manual cycle `46127504436` ran.
+Runner contracts and quota admission passed (36% short / 65% weekly remaining).
+The actual independent ephemeral reviewer vetoed Windows device aliases with
+spaces before an extension (`NUL .wav`, `COM1 .wav`). No science started;
+the task entered BLOCKED_HUMAN and cadence was suspended. #123 stayed open.
+
+Correction `c57d55a56897114dbacf1970189ff5bad94a1fc1` normalizes the reserved
+stem before comparison. Both generated and controller-owned regression tests
+pass (21 preflight tests). Independent review approved this correction. The
+source receipt was renewed; PR #126 must pass both required hosted checks and
+merge normally before controlled task recovery and a new real worker review.
+No old approval will be reused for the changed patch.
 
 Earlier sections below retain historical evidence; superseded prerequisites
 and unchecked historical ledger items are not the current deployment status.
