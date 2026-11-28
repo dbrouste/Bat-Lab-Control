@@ -18,6 +18,8 @@ from scripts import p45b_runtime as runtime
 from scripts.p4_technical import DeploymentBlocked
 from scripts.p45b_sandbox import ScientificWorker
 from ai_quota.engine import Decision
+from ai_quota.engine import Manager,Policy,Project,Snapshot,Window
+import time
 from ai_quota.runtime import QuotaDeferred
 
 
@@ -31,6 +33,7 @@ class RuntimeTests(unittest.TestCase):
         self.api=SimpleNamespace(__file__=str(self.root/'source/scripts/entry.py'),request=Mock(),already_blocked=Mock(return_value=False))
         self.state=self.root/'state';self.state.mkdir()
         self.env=patch.dict(os.environ,{'BATLAB_CONTROL_STATE_DIR':str(self.state),'BATLAB_P45A_PROTOCOL':'fictional-protocol',
+            'BATLAB_QUOTA_MODE':'active',
             'BATLAB_P45A_DATASET':'fictional-calibration','BATLAB_P45A_PROCESSING':'fictional-source',
             'BATLAB_P45A_GEOMETRY':'fictional-geometry'})
         self.env.start();self.addCleanup(self.env.stop)
@@ -40,13 +43,13 @@ class RuntimeTests(unittest.TestCase):
     def test_blocker_precedes_all_state_data_policy_quota_or_process_operations(self):
         self.api.already_blocked.return_value=True
         with patch.object(runtime,'state_directory') as state,patch.object(runtime,'load_reference') as reference, \
-             patch.object(runtime,'admission') as quota:
+             patch.object(runtime,'scientific_admission') as quota:
             runtime.run_cycle(self.api)
         state.assert_not_called();reference.assert_not_called();quota.assert_not_called();self.api.request.assert_not_called()
 
     def test_existing_attempt_never_replays_even_if_global_blocker_closed(self):
         work=self.state/'p45b-diagnostic-v1';work.mkdir();(work/'started.json').write_text('{}')
-        with patch.object(runtime,'load_reference') as reference,patch.object(runtime,'admission') as quota:
+        with patch.object(runtime,'load_reference') as reference,patch.object(runtime,'scientific_admission') as quota:
             with self.assertRaisesRegex(DeploymentBlocked,'never replay'):runtime.run_cycle(self.api)
         reference.assert_not_called();quota.assert_not_called()
 
@@ -64,7 +67,7 @@ class RuntimeTests(unittest.TestCase):
         with patch.object(runtime,'verified_approval',return_value=True),patch.object(runtime,'require_policy'), \
              patch.object(runtime,'require_review',return_value={'source_sha256':'fictional'}), \
              patch.object(runtime,'load_reference',return_value=bundle),patch.object(runtime,'validate_bundle'), \
-             patch.object(runtime,'admission',side_effect=QuotaDeferred(Decision(False,'UNKNOWN','unknown real telemetry'))), \
+             patch.object(runtime,'scientific_admission',side_effect=QuotaDeferred(Decision(False,'UNKNOWN','unknown real telemetry'))), \
              patch('scripts.p45b_sandbox.ScientificWorker') as worker:
             with self.assertRaises(QuotaDeferred):runtime.run_cycle(self.api)
         worker.assert_not_called();self.assertFalse((self.state/'p45b-diagnostic-v1/started.json').exists())
@@ -79,11 +82,61 @@ class RuntimeTests(unittest.TestCase):
         with patch.object(runtime,'verified_approval',side_effect=[True,True,False]),patch.object(runtime,'require_policy'), \
              patch.object(runtime,'require_review',return_value={'source_sha256':'fictional'}), \
              patch.object(runtime,'load_reference',return_value=bundle),patch.object(runtime,'validate_bundle'), \
-             patch.object(runtime,'admission',admitted),patch('scripts.p45b_sources.export',return_value=snapshot), \
+             patch.object(runtime,'scientific_admission',admitted),patch('scripts.p45b_sources.export',return_value=snapshot), \
              patch('scripts.p45b_sandbox.ScientificWorker',return_value=fake):
             with self.assertRaisesRegex(DeploymentBlocked,'during isolation'):runtime.run_cycle(self.api)
         fake.probe.assert_called_once();fake.command.assert_not_called()
         self.assertFalse((self.state/'p45b-diagnostic-v1/started.json').exists())
+
+    def test_local_gate_rechecks_real_reserve_without_new_ai_session_or_budget_override(self):
+        policy=Policy(20,120,('short','weekly'),{'bat_lab':Project(24,600,1)})
+        quota=Manager(self.state/'gate-quota.sqlite3',policy)
+        now=time.time()
+        fresh=Snapshot(now,(Window('short',99,now+18000),Window('weekly',59,now+600000)))
+        previous=quota.acquire('bat_lab','fictional-completed-review',fresh,necessary=True,observation=False,now=now)
+        self.assertTrue(previous.allowed)
+        quota.finish(previous.reservation,'success')
+        with patch.object(runtime,'collect',return_value=fresh),self.assertRaises(QuotaDeferred):
+            runtime.scientific_quota_gate(quota,'preflight')
+        fresh=Snapshot(time.time(),fresh.windows)
+        before=quota.summary()['sessions']
+        with patch.object(runtime,'collect',return_value=fresh):
+            receipt=runtime.scientific_quota_gate(quota,'preflight')
+        self.assertTrue(receipt['allowed']);self.assertFalse(receipt['ai_session_created'])
+        self.assertEqual(quota.summary()['sessions'],before)
+        # The real AI lane retains its original pacing and budgets.
+        delayed=quota.acquire('bat_lab','fictional-next-model',fresh,necessary=True,observation=False,now=now+1)
+        self.assertFalse(delayed.allowed)
+        depleted=Snapshot(time.time(),(Window('short',20,now+18000),Window('weekly',59,now+600000)))
+        with patch.object(runtime,'collect',return_value=depleted),self.assertRaises(QuotaDeferred):
+            runtime.scientific_quota_gate(quota,'launch')
+        with patch.object(runtime,'collect',return_value=None),self.assertRaises(QuotaDeferred):
+            runtime.scientific_quota_gate(quota,'launch')
+
+    def test_launch_gate_refusal_after_bootstrap_prevents_any_scientific_attempt(self):
+        bundle={'preflight':{}}
+        fake=Mock();fake.bootstrap.return_value='fictional source-only bootstrap passed'
+        snapshot={'root':self.root/'frozen','index':self.root/'source-index.json','index_sha256':'a'*64}
+        refusal=QuotaDeferred(Decision(False,'WAITING_FOR_QUOTA','personal reserve reached'))
+        with patch.object(runtime,'verified_approval',return_value=True),patch.object(runtime,'require_policy'), \
+             patch.object(runtime,'require_review',return_value={'source_sha256':'fictional'}), \
+             patch.object(runtime,'load_reference',return_value=bundle),patch.object(runtime,'validate_bundle'), \
+             patch.object(runtime,'scientific_quota_gate',side_effect=[{'allowed':True},refusal]) as gate, \
+             patch('scripts.p45b_sources.export',return_value=snapshot),patch('scripts.p45b_sandbox.ScientificWorker',return_value=fake):
+            with self.assertRaises(QuotaDeferred):runtime.run_cycle(self.api)
+        self.assertEqual([call.args[1] for call in gate.call_args_list],['preflight','launch'])
+        fake.bootstrap.assert_called_once();fake.command.assert_not_called()
+        self.assertFalse((self.state/'p45b-diagnostic-v1/started.json').exists())
+
+    def test_local_gate_never_ignores_active_or_uncertain_model_reservation(self):
+        now=time.time();policy=Policy(20,120,('short','weekly'),{'bat_lab':Project(24,600,1)})
+        quota=Manager(self.state/'busy-quota.sqlite3',policy)
+        fresh=Snapshot(now,(Window('short',99,now+18000),Window('weekly',59,now+600000)))
+        active=quota.acquire('bat_lab','fictional-active-model',fresh,necessary=True,observation=False,now=now)
+        with patch.object(runtime,'collect',return_value=fresh),self.assertRaises(QuotaDeferred):
+            runtime.scientific_quota_gate(quota,'preflight')
+        self.assertEqual(quota.summary()['active'],1)
+        quota.finish(active.reservation,'success')
 
     def test_scientific_profile_has_no_dataset_root_no_auth_and_no_network(self):
         worker=object.__new__(ScientificWorker)
