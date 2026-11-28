@@ -6,6 +6,9 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import base64
+import io
+import zipfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock,patch
@@ -66,12 +69,15 @@ class RuntimeTests(unittest.TestCase):
     def test_revocation_after_native_probe_prevents_started_receipt_and_science(self):
         bundle={'preflight':{}}
         fake=Mock()
+        fake.bootstrap.return_value='fictional source-only bootstrap passed'
+        snapshot={'root':self.root/'frozen','index':self.root/'source-index.json','index_sha256':'a'*64}
         @contextmanager
         def admitted(_,**kwargs):yield SimpleNamespace(reservation='fictional')
         with patch.object(runtime,'verified_approval',side_effect=[True,True,False]),patch.object(runtime,'require_policy'), \
              patch.object(runtime,'require_review',return_value={'source_sha256':'fictional'}), \
              patch.object(runtime,'load_reference',return_value=bundle),patch.object(runtime,'validate_bundle'), \
-             patch.object(runtime,'admission',admitted),patch('scripts.p45b_sandbox.ScientificWorker',return_value=fake):
+             patch.object(runtime,'admission',admitted),patch('scripts.p45b_sources.export',return_value=snapshot), \
+             patch('scripts.p45b_sandbox.ScientificWorker',return_value=fake):
             with self.assertRaisesRegex(DeploymentBlocked,'during isolation'):runtime.run_cycle(self.api)
         fake.probe.assert_called_once();fake.command.assert_not_called()
         self.assertFalse((self.state/'p45b-diagnostic-v1/started.json').exists())
@@ -91,6 +97,25 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse(profile['network']['enabled'])
         self.assertFalse((worker.home/'auth.json').exists())
         with self.assertRaises(RuntimeError):worker.generate('forbidden model')
+
+    def test_artifact_protocol_rejects_escape_links_duplicates_and_missing_result(self):
+        def packed(extra=None):
+            buffer=io.BytesIO()
+            with zipfile.ZipFile(buffer,'w') as archive:
+                for name in ('summary.json','events.csv','events.json','records.csv','report.html'):
+                    archive.writestr(name,'fictional')
+                if extra is not None:archive.writestr(extra,'fictional')
+            return runtime.ARTIFACT_MARKER+base64.b64encode(buffer.getvalue()).decode()
+        output=self.root/'accepted'
+        log=runtime.persist_artifact(output,'P45B_PROGRESS: fictional\n'+packed())
+        self.assertNotIn(runtime.ARTIFACT_MARKER,log)
+        self.assertEqual(len(list(output.iterdir())),5)
+        for name in ('../escape.json','C:/escape.json','annotations.json','events.json'):
+            with self.subTest(name=name),self.assertRaises(DeploymentBlocked):runtime.persist_artifact(self.root/'refused',packed(name))
+        with self.assertRaises(DeploymentBlocked):runtime.persist_artifact(self.root/'missing','no artifact')
+        with self.assertRaises(DeploymentBlocked):runtime.persist_artifact(self.root/'duplicate',packed()+'\n'+packed())
+        link=zipfile.ZipInfo('representative-00.svg');link.external_attr=0o120777<<16
+        with self.assertRaises(DeploymentBlocked):runtime.persist_artifact(self.root/'symlink',packed(link))
 
 
 if __name__=='__main__':unittest.main()

@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -156,7 +157,8 @@ class AcousticTests(unittest.TestCase):
                     pipeline_stage='no_final_track',tracking_failure=None,trajectory=None,missing={})
                 event.update(dict.fromkeys(d.FEATURES))
                 events.append(event)
-        with tempfile.TemporaryDirectory() as tmp:
+        events[0].update(duration_ms=2,trajectory=[[.01,40000],[.012,30000]])
+        with tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,MPLCONFIGDIR=str(Path(tmp)/'matplotlib')):
             output=Path(tmp)/'report'
             result=d.write_report(output,events,bundle,{'records':185})
             self.assertEqual(result['negative_wavs_without_events'],89)
@@ -166,6 +168,9 @@ class AcousticTests(unittest.TestCase):
             self.assertEqual(len(rows),185)
             self.assertEqual(sum(r['reference_candidate_events']=='0' for r in rows),89)
             self.assertIn('calibration uniquement',(output/'report.html').read_text(encoding='utf-8'))
+            repeated=d.write_report(Path(tmp)/'repeated',events,bundle,{'records':185})
+            self.assertEqual(result['event_result_sha256'],repeated['event_result_sha256'])
+            self.assertEqual((output/'representative-00.svg').read_bytes(),(Path(tmp)/'repeated/representative-00.svg').read_bytes())
             with self.assertRaises(ValueError):d.write_report(output,events,bundle,{})
             events[0]['session']='forged'
             with self.assertRaisesRegex(ValueError,'provenance'):d.write_report(Path(tmp)/'forged',events,bundle,{})

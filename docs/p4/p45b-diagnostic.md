@@ -24,10 +24,17 @@ replay following a crash or partial execution. A completed receipt makes future
 cycles idle. No other task is selected by the production science entrypoint.
 
 The scientific process receives read permission for the exact listed calibration
-WAV and annotation files, the frozen code/runtime, and the projected evidence.
+WAV and annotation files, a source-only snapshot exported from the pinned Python
+package Git blobs, the runtime, and the projected evidence. The snapshot's sealed
+code index is verified per module; no Git executable or source-repository metadata
+is required inside the scientific sandbox. A complete source/dependency/figure
+bootstrap must pass before started.json, with no WAV decoding or detector call.
 It has no network, model, credential copy, or dataset-root read permission. Every
 allowlisted input hash passes before audio decoding or detector import, and all
-are rechecked before result publication. The source remains read-only. No
+are rechecked before result publication. The source remains read-only. Reports
+are generated in MXC's private temporary filesystem and returned through a bounded
+flat ZIP protocol; the trusted supervisor validates paths, sizes and file types
+before persisting them. The scientific child cannot write host outputs. No
 generated test or model is permitted to read the corpus.
 
 ## Fixed extraction and descriptive measurements

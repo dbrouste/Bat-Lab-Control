@@ -25,29 +25,12 @@ class ScientificWorker(SourceWorker):
         for path in (self.home,self.temp,self.output): path.mkdir(parents=True,exist_ok=False)
         self.env = safe_environment(self.home,self.temp)
         self.env['MPLCONFIGDIR']=str(self.temp/'matplotlib')
-        git = shutil.which('git')
-        if not git: raise IsolationUnavailable('trusted Git executable unavailable')
-        self.git_root = Path(git).resolve().parent.parent
-        self.env['PATH'] += os.pathsep+str(Path(git).parent)
-        self.env.update(GIT_CONFIG_COUNT='1',GIT_CONFIG_KEY_0='core.fsmonitor',GIT_CONFIG_VALUE_0='false')
-        config=self.temp/'empty-gitconfig'
-        config.write_text('',encoding='utf-8')
-        self.env.update(GIT_CONFIG_GLOBAL=str(config),GIT_CONFIG_SYSTEM=str(config),GIT_CONFIG_NOSYSTEM='1',
-                        GIT_TERMINAL_PROMPT='0',GCM_INTERACTIVE='Never')
         self.reads = []
         if bundle is not None:
             self.reads.append(Path(bundle_path))
             self.reads.extend((Path(processing),Path(geometry)))
-            # A source worktree's .git pointer refers to metadata outside that
-            # checkout. Grant Git metadata only, never its parent working tree.
-            from scripts.p45a_v4_reference_benchmark import unredirected
-            for source_root in (Path(processing),Path(geometry)):
-                for option in ('--absolute-git-dir','--git-common-dir'):
-                    location=subprocess.check_output([git,'-C',str(source_root),'rev-parse',option],
-                        text=True,stderr=subprocess.DEVNULL,timeout=15).strip()
-                    path=Path(location)
-                    if not path.is_absolute():path=source_root/path
-                    self.reads.append(unredirected(path).resolve())
+            if bundle.get('frozen_source_index'):
+                self.reads.append(Path(bundle['frozen_source_index']))
             for source in bundle['sources'].values():
                 row=source['record']
                 self.reads.extend(scoped_path(dataset,row[k],annotation=k=='annotation') for k in ('wav','annotation'))
@@ -55,8 +38,8 @@ class ScientificWorker(SourceWorker):
 
     def configure(self, *, review=True):
         rules={':root':'deny',':minimal':'read',':tmpdir':'deny',':slash_tmp':'deny',
-            str(self.repo):'read',str(self.home):'deny',str(self.temp):'write',str(self.output):'write',
-            str(Path(sys.base_prefix)):'read',str(Path(sys.prefix)):'read',str(self.git_root):'read',
+            str(self.repo):'read',str(self.home):'deny',str(self.temp):'deny',str(self.output):'deny',
+            str(Path(sys.base_prefix)):'read',str(Path(sys.prefix)):'read',
             str(self.repo/'.codex'):'deny',str(self.repo/'.agents'):'deny'}
         for path in self.reads: rules[str(path)]='read'
         lines=['approval_policy = "never"','default_permissions = "p45b-science"','web_search = "disabled"',
@@ -70,15 +53,39 @@ class ScientificWorker(SourceWorker):
         # Reuse bounded execution while selecting this distinct non-model profile.
         import subprocess
         from scripts.p4_source_worker import WorkerCommandFailed
-        result=subprocess.run([self.cli,'sandbox','-P','p45b-science','-C',str(self.repo),'--',*map(str,args)],
-            cwd=self.repo,env=self.env,capture_output=True,text=True,encoding='utf-8',timeout=timeout)
+        result=subprocess.run([self.cli,'sandbox','-P','p45b-science','-C',str(self.directory),'--',*map(str,args)],
+            cwd=self.directory,env=self.env,capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=timeout)
         self.last_output=result.stdout
         self.last_error=result.stderr
-        if result.returncode: raise WorkerCommandFailed('restricted scientific process refused (exit %d)'%result.returncode)
+        if result.returncode:
+            (self.output/'execution-stdout.log').write_text(result.stdout,encoding='utf-8')
+            (self.output/'execution-stderr.log').write_text(result.stderr,encoding='utf-8')
+            raise WorkerCommandFailed('restricted scientific process refused (exit %d); local diagnostic logs preserved'%result.returncode)
         return result.stdout
 
     def close(self):
         pass  # No auth credential was copied; preserve bounded diagnostic evidence.
+
+    def bootstrap(self,processing,geometry,source_index,index_sha,expected_packages=None):
+        program="""import sys
+sys.path.insert(0,sys.argv[1])
+from scripts.p45b_io import load_runtime
+from pathlib import Path
+load_runtime(Path(sys.argv[2]),Path(sys.argv[3]),source_index=Path(sys.argv[4]),expected=sys.argv[5])
+import numpy,scipy,soundfile,json,importlib.metadata,tempfile,os
+cache=tempfile.mkdtemp(prefix='p45b-matplotlib-')
+os.environ['MPLCONFIGDIR']=cache
+import matplotlib
+expected=json.loads(sys.argv[7])
+if expected and {n:importlib.metadata.version(n) for n in ('numpy','scipy','soundfile')}!=expected:
+    raise ValueError('scientific library environment differs from reference')
+matplotlib.use('Agg')
+from matplotlib import pyplot as plt
+fig,ax=plt.subplots();ax.plot([0,1],[0,1]);fig.savefig(Path(cache)/'fictional-bootstrap.svg');plt.close(fig)
+print('P45B_RUNTIME_BOOTSTRAP: PASS; source and dependencies only')
+"""
+        return self.command([sys.executable,'-I','-X','utf8','-B','-c',program,str(self.repo),str(processing),
+            str(geometry),str(source_index),index_sha,str(self.temp/'fictional-bootstrap.svg'),json.dumps(expected_packages or {})],timeout=120)
 
     def generate(self,*args,**kwargs):
         raise IsolationUnavailable('scientific worker cannot start a model')

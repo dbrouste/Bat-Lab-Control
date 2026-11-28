@@ -6,6 +6,10 @@ from pathlib import Path
 import sys
 import time
 import uuid
+import base64
+import io
+import re
+import zipfile
 
 from ai_quota.runtime import state_directory, admission, QuotaDeferred, manager
 from control_queue.development import cycle_lock, DevelopmentQueue
@@ -20,6 +24,37 @@ REVIEWED_FILES = ('scripts/p45b_scope.py','scripts/p45b_diagnostic.py','scripts/
     'scripts/p4_source_worker.py','scripts/run-p4-cadence.py')
 REVIEWED_FILES += ('scripts/p45a_v4_reference_benchmark.py','ai_quota/engine.py','ai_quota/provider.py',
                   'ai_quota/runtime.py','ai_quota/telemetry.py','control_queue/development.py','control_queue/controller.py')
+REVIEWED_FILES += ('scripts/p45b_io.py',)
+REVIEWED_FILES += ('scripts/p45b_sources.py',)
+ARTIFACT_MARKER='P45B_ARTIFACT_V1:'
+MAX_ARTIFACT_BYTES=96*1024*1024
+
+
+def persist_artifact(output,text):
+    """Bounded, flat artifact protocol; never extract untrusted paths or links."""
+    lines=[line for line in text.splitlines() if line.startswith(ARTIFACT_MARKER)]
+    if len(lines)!=1 or len(lines[0])>MAX_ARTIFACT_BYTES*2:
+        raise DeploymentBlocked('missing or oversized scientific artifact')
+    raw=base64.b64decode(lines[0][len(ARTIFACT_MARKER):],validate=True)
+    if len(raw)>MAX_ARTIFACT_BYTES:raise DeploymentBlocked('scientific artifact exceeds size bound')
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        entries=archive.infolist()
+        names=[entry.filename for entry in entries]
+        required={'summary.json','events.csv','events.json','records.csv','report.html'}
+        if (not required<=set(names) or len(names)!=len(set(names)) or len(names)>32
+                or sum(e.file_size for e in entries)>MAX_ARTIFACT_BYTES):
+            raise DeploymentBlocked('scientific artifact schema or total size refused')
+        for entry in entries:
+            if (entry.filename not in required and not re.fullmatch(r'representative-[0-9]{2}[.]svg',entry.filename)
+                    or entry.is_dir() or entry.file_size>MAX_ARTIFACT_BYTES
+                    or (entry.external_attr>>16)&0o170000==0o120000):
+                raise DeploymentBlocked('scientific artifact entry refused')
+        output=Path(output)
+        if output.exists():raise DeploymentBlocked('scientific output already exists')
+        output.mkdir()
+        for entry in entries:
+            with (output/entry.filename).open('xb') as handle:handle.write(archive.read(entry))
+    return '\n'.join(line for line in text.splitlines() if not line.startswith(ARTIFACT_MARKER))+'\n'
 
 
 def code_identity(root):
@@ -83,19 +118,27 @@ def run_cycle(api):
             if not verified_approval(api.request('GET','/issues/124')) or api.already_blocked():
                 raise DeploymentBlocked('scientific authorization changed before launch')
             work.mkdir(exist_ok=True)
+            from scripts.p45b_sources import export
+            snapshot=export(Path(os.environ['BATLAB_P45A_PROCESSING']),Path(os.environ['BATLAB_P45A_GEOMETRY']),
+                            work/('frozen-code-'+uuid.uuid4().hex))
+            bundle['frozen_source_index']=str(snapshot['index'])
+            bundle['frozen_source_index_sha256']=snapshot['index_sha256']
+            bundle['controller_source_sha256']=review['source_sha256']
             bundle_raw=(canonical(bundle)+'\n').encode()
             bundle_path=work/'calibration-evidence.json'
-            if bundle_path.exists():
-                if bundle_path.read_bytes()!=bundle_raw:
-                    raise DeploymentBlocked('prepared calibration bundle changed; explicit reconciliation required')
-            else:
-                with bundle_path.open('xb') as handle: handle.write(bundle_raw)
+            # Each pre-execution bootstrap may be retried without scientific
+            # replay; only started.json reserves an irreversible real attempt.
+            bundle_path=work/('calibration-evidence-'+uuid.uuid4().hex+'.json')
+            with bundle_path.open('xb') as handle: handle.write(bundle_raw)
             digest=hashlib.sha256(bundle_raw).hexdigest()
             from scripts.p45b_sandbox import ScientificWorker
             worker=ScientificWorker(root,work/('scientific-process-'+uuid.uuid4().hex),bundle_path=bundle_path,bundle=bundle,
-                dataset=Path(os.environ['BATLAB_P45A_DATASET']),processing=Path(os.environ['BATLAB_P45A_PROCESSING']),
-                geometry=Path(os.environ['BATLAB_P45A_GEOMETRY']))
+                dataset=Path(os.environ['BATLAB_P45A_DATASET']),processing=snapshot['root']/'processing',
+                geometry=snapshot['root']/'geometry')
             worker.probe(review=True)
+            bootstrap=worker.bootstrap(snapshot['root']/'processing',snapshot['root']/'geometry',snapshot['index'],snapshot['index_sha256'],
+                                       bundle.get('reference_environment',{}).get('packages',{}))
+            (work/'bootstrap.log').write_text(bootstrap,encoding='utf-8')
             if not verified_approval(api.request('GET','/issues/124')) or api.already_blocked():
                 raise DeploymentBlocked('scientific authorization changed during isolation probe')
             started=dict(task='p45b-diagnostic-v1',run_id=os.environ.get('GITHUB_RUN_ID'),
@@ -103,11 +146,12 @@ def run_cycle(api):
                 scoped_bundle_sha256=digest,scope=bundle['preflight'],isolation_probe='passed')
             with (work/'started.json').open('x',encoding='utf-8') as handle: json.dump(started,handle)
             try:
-                result=worker.command([sys.executable,'-I','-B','-c',
+                result=worker.command([sys.executable,'-I','-X','utf8','-B','-c',
                     "import sys,runpy;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('scripts.p45b_runtime',run_name='__main__')",
                     str(root),'--worker',str(bundle_path),digest,os.environ['BATLAB_P45A_DATASET'],
-                    os.environ['BATLAB_P45A_PROCESSING'],os.environ['BATLAB_P45A_GEOMETRY'],str(worker.output/'report')],timeout=2400)
-                (work/'process.log').write_text(result,encoding='utf-8')
+                    str(snapshot['root']/'processing'),str(snapshot['root']/'geometry'),str(worker.output/'report')],timeout=2400)
+                log=persist_artifact(worker.output/'report',result)
+                (work/'process.log').write_text(log,encoding='utf-8')
                 report=strict_json((worker.output/'report/summary.json').read_bytes())
                 if (report.get('negative_wavs'),report.get('negative_events'),report.get('matched_references')) != (184,653,153):
                     raise DeploymentBlocked('scientific result failed completion contract')
@@ -127,10 +171,24 @@ def run_cycle(api):
 def worker_main(args):
     if len(args)!=6: raise SystemExit('fixed scientific worker arguments required')
     bundle_path,digest,dataset,processing,geometry,output=args
-    bundle=strict_json(read_verified_bytes(Path(bundle_path),digest,MAX_METADATA_BYTES))
+    from scripts.p45b_io import read_leaf,Reader
+    bundle=strict_json(read_leaf(Path(bundle_path),digest,MAX_METADATA_BYTES))
     validate_bundle(bundle)
     from scripts.p45b_diagnostic import execute
-    report=execute(bundle,Path(dataset),Path(processing),Path(geometry),Path(output))
+    reader=Reader(bundle,Path(dataset),Path(processing),Path(geometry))
+    # MXC owns its private temporary filesystem. No host path is made writable.
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix='p45b-report-') as scratch:
+        os.environ['MPLCONFIGDIR']=str(Path(scratch)/'matplotlib')
+        report_dir=Path(scratch)/'report'
+        report=execute(bundle,Path(dataset),Path(processing),Path(geometry),report_dir,reader=reader)
+        buffer=io.BytesIO()
+        with zipfile.ZipFile(buffer,'w',compression=zipfile.ZIP_DEFLATED) as archive:
+            for file in sorted(report_dir.iterdir()):
+                archive.write(file,file.name)
+        raw=buffer.getvalue()
+        if len(raw)>MAX_ARTIFACT_BYTES:raise ValueError('bounded scientific artifact exceeded')
+        print(ARTIFACT_MARKER+base64.b64encode(raw).decode('ascii'),flush=True)
     print('P45B_WORKER_RESULT: '+report['event_result_sha256'],flush=True)
 
 

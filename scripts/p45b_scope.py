@@ -98,10 +98,12 @@ def load_reference(protocol_path, report_path):
     bundle = project(protocol, strict_json(raw))
     bundle['reference_artifact_sha256'] = hashlib.sha256(raw).hexdigest()
     bundle['original_protocol_sha256'] = PROTOCOL_SHA
+    bundle['reference_environment']=report_environment=strict_json(raw).get('environment',{})
+    require(set(report_environment.get('packages',{}))=={'numpy','scipy','soundfile'},'reference environment unavailable')
     return bundle
 
 
-def scoped_path(dataset, relative, *, annotation=False):
+def scoped_path(dataset, relative, *, annotation=False, confined=False):
     # Reuse the hardened pure lexical WAV validator for every component first.
     from scripts.p45b_preflight import _validate_record
     surrogate = relative[:-5] + '.wav' if annotation and relative.endswith('.json') else relative
@@ -113,13 +115,20 @@ def scoped_path(dataset, relative, *, annotation=False):
             'embargoed path component')
     require(relative.startswith('calibration/' + ('annotations/' if annotation else 'wav/')),
             'input outside explicit calibration layout')
-    root = unredirected(dataset)
-    target = unredirected(root / relative)
+    if confined:
+        # The native kernel policy grants only prevalidated exact files, not
+        # directory metadata at C:\ or at the dataset root.
+        root=Path(dataset)
+        require(root.is_absolute(),'absolute sealed dataset root required')
+        target=root/relative
+    else:
+        root = unredirected(dataset)
+        target = unredirected(root / relative)
     require(target.is_relative_to(root), 'scoped input escaped root')
     return target
 
 
-def verify_files(bundle, dataset):
+def verify_files(bundle, dataset, *, reader=None):
     """All exact allowlisted hashes pass before decoding or detector import."""
     validate_bundle(bundle)
     seen = {}
@@ -127,12 +136,13 @@ def verify_files(bundle, dataset):
         row = source['record']
         require(identity == row['record_id'] and row['partition'] == 'calibration', 'foreign scoped record')
         for kind in ('wav', 'annotation'):
-            path = scoped_path(dataset, row[kind], annotation=kind == 'annotation')
+            path = scoped_path(dataset, row[kind], annotation=kind == 'annotation',confined=reader is not None)
             digest = row[kind + '_sha256']
             if str(path) in seen:
                 require(seen[str(path)] == digest, 'inconsistent scoped file identity')
                 continue
-            read_verified_bytes(path, digest, MAX_AUDIO_BYTES if kind == 'wav' else MAX_METADATA_BYTES)
+            read=(read_verified_bytes if reader is None else reader.read)
+            read(path, digest, MAX_AUDIO_BYTES if kind == 'wav' else MAX_METADATA_BYTES)
             seen[str(path)] = digest
     return dict(files=len(seen), records=len(bundle['sources']),
                 input_identity_sha256=hashlib.sha256(canonical(seen).encode()).hexdigest())

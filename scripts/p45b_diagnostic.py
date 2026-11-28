@@ -13,9 +13,10 @@ from pathlib import Path
 from statistics import median
 
 from scripts.p45a_v4_reference_benchmark import (
-    canonical, require, load_runtime, references, read_verified_bytes,
-    MAX_AUDIO_BYTES, MAX_METADATA_BYTES, source_pin, DETECTOR_SHA, GEOMETRY_SHA,
+    canonical, require, references, read_verified_bytes,
+    MAX_AUDIO_BYTES, MAX_METADATA_BYTES, DETECTOR_SHA, GEOMETRY_SHA,
 )
+from scripts.p45b_io import load_runtime,verify_source_snapshot
 from scripts.p45b_scope import scoped_path, strict_json, verify_files
 from scripts.p45b_features import trajectory_features
 
@@ -230,6 +231,11 @@ def write_report(output, events, bundle, file_receipt):
         detector_thresholds_changed=False,detector_variant_created=False,p3_opened=False,validation_opened=False,
         annotations_modified=False,manifest_modified=False,p45a_replayed=False,scientific_promotion_authorized=False,
         event_result_sha256=hashlib.sha256(canonical(events).encode()).hexdigest())
+    import importlib.metadata,platform
+    report['environment']=dict(python=platform.python_version(),packages={name:importlib.metadata.version(name)
+        for name in ('numpy','scipy','soundfile','matplotlib')})
+    report['frozen_source_index_sha256']=bundle.get('frozen_source_index_sha256')
+    report['controller_source_sha256']=bundle.get('controller_source_sha256')
     output.mkdir()
     (output/'summary.json').write_text(json.dumps(report,indent=2,allow_nan=False)+'\n',encoding='utf-8')
     with (output/'events.csv').open('x',encoding='utf-8',newline='') as handle:
@@ -264,6 +270,7 @@ def write_report(output, events, bundle, file_receipt):
         if event['trajectory']:
             import matplotlib
             matplotlib.use('Agg')
+            matplotlib.rcParams['svg.hashsalt']='p45b-calibration-v1'
             from matplotlib import pyplot as plt
             figure,axis=plt.subplots(figsize=(8,3),layout='constrained')
             axis.plot([p[0]*1000 for p in event['trajectory']],[p[1]/1000 for p in event['trajectory']],color='#1565c0')
@@ -276,20 +283,23 @@ def write_report(output, events, bundle, file_receipt):
     return report
 
 
-def execute(bundle, dataset, processing, geometry, output):
+def execute(bundle, dataset, processing, geometry, output, *, reader):
     """Called once in a fresh restricted process after controller authorization."""
     import soundfile as sf
-    file_receipt=verify_files(bundle,dataset)
-    detector,bench=load_runtime(processing,geometry)
+    import importlib.metadata
+    require({name:importlib.metadata.version(name) for name in ('numpy','scipy','soundfile')}==
+            bundle['reference_environment']['packages'],'scientific library environment differs from reference')
+    file_receipt=verify_files(bundle,dataset,reader=reader)
+    detector,bench=load_runtime(processing,geometry,source_index=bundle['frozen_source_index'],expected=bundle['frozen_source_index_sha256'])
     events=[]
     for n,(identity,source) in enumerate(sorted(bundle['sources'].items()),1):
         row=source['record']
-        annotation=strict_json(read_verified_bytes(scoped_path(dataset,row['annotation'],annotation=True),row['annotation_sha256'],MAX_METADATA_BYTES))
+        annotation=strict_json(reader.read(scoped_path(dataset,row['annotation'],annotation=True,confined=True),row['annotation_sha256'],MAX_METADATA_BYTES))
         manual=references(annotation,row,bench)
-        raw=read_verified_bytes(scoped_path(dataset,row['wav']),row['wav_sha256'],MAX_AUDIO_BYTES)
+        raw=reader.read(scoped_path(dataset,row['wav'],confined=True),row['wav_sha256'],MAX_AUDIO_BYTES)
         y,sr=sf.read(io.BytesIO(raw),always_2d=False)
         events.extend(extract_record(y,int(sr),source,detector,bench,manual))
         print('P45B_PROGRESS: %d/%d records; %d selected events'%(n,len(bundle['sources']),len(events)),flush=True)
-    source_pin(processing,DETECTOR_SHA); source_pin(geometry,GEOMETRY_SHA)
-    require(verify_files(bundle,dataset)==file_receipt,'scoped inputs changed during diagnostic')
+    verify_source_snapshot(bundle['frozen_source_index'],bundle['frozen_source_index_sha256'])
+    require(verify_files(bundle,dataset,reader=reader)==file_receipt,'scoped inputs changed during diagnostic')
     return write_report(output,events,bundle,file_receipt)
