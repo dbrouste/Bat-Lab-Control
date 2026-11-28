@@ -117,8 +117,12 @@ def reconcile_parent(api, queue, task, root, evidence):
             or not parent.get("merge_commit_sha")):
         raise DeploymentBlocked("bootstrap parent identity mismatch")
     require_policy(api)
-    merge = parent["merge_commit_sha"]
-    comparison = api.request("GET", "/compare/" + merge + "...main")
+    original_merge = parent["merge_commit_sha"]
+    # A protected corrective PR may supersede the bootstrap bytes after an
+    # actual reviewer veto. Verify the reviewed bytes in today's protected main,
+    # retaining proof that the original parent was merged into that history.
+    merge = api.request('GET','/branches/main')['commit']['sha']
+    comparison = api.request("GET", "/compare/" + original_merge + "..." + merge)
     if comparison.get("status") not in ("identical", "ahead"):
         raise DeploymentBlocked("bootstrap merge is not in protected main")
     for key in ("script", "test"):
@@ -126,7 +130,7 @@ def reconcile_parent(api, queue, task, root, evidence):
         if remote.get("encoding") != "base64" or base64.b64decode(remote["content"]) != (root / task[key]).read_bytes():
             raise DeploymentBlocked("merged bootstrap bytes differ from reviewed source")
     require_permission(api, "source_review")
-    queue.update(task["id"], "COMPLETED", evidence={"parent_pr": 125, "merge_commit": merge,
+    queue.update(task["id"], "COMPLETED", evidence={"parent_pr": 125, "merge_commit": merge,'original_merge_commit':original_merge,
                  "completion": "verified identical bootstrap source in protected main"})
 
 

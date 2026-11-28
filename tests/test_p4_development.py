@@ -279,13 +279,14 @@ class CycleTests(unittest.TestCase):
         queue.reset_mock()
         parent=dict(merged=True,base={'ref':'main'},head={'repo':{'full_name':self.api.OWNER_REPO}},merge_commit_sha='merged')
         encoded=base64.b64encode(b'# fictional independently reviewed source\n').decode()
-        self.api.request.side_effect=[parent,protected(),{'status':'ahead'},
+        self.api.request.side_effect=[parent,protected(),{'commit':{'sha':'corrective-merge'}},{'status':'ahead'},
             {'encoding':'base64','content':encoded},{'encoding':'base64','content':encoded}]
         with patch.object(technical,'approval',return_value=True):
             technical.reconcile_parent(self.api,queue,technical.PREFLIGHT,root,evidence)
         self.assertEqual(queue.update.call_args.args[1],'COMPLETED')
+        self.assertEqual(queue.update.call_args.kwargs['evidence']['merge_commit'],'corrective-merge')
         queue.reset_mock()
-        self.api.request.side_effect=[parent,protected(),{'status':'ahead'},{'encoding':'base64','content':'Zm9yZ2Vk'}]
+        self.api.request.side_effect=[parent,protected(),{'commit':{'sha':'corrective-merge'}},{'status':'ahead'},{'encoding':'base64','content':'Zm9yZ2Vk'}]
         with self.assertRaisesRegex(technical.DeploymentBlocked,'bytes'):
             technical.reconcile_parent(self.api,queue,technical.PREFLIGHT,root,evidence)
         queue.update.assert_not_called()
