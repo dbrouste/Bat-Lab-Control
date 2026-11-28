@@ -29,13 +29,16 @@ concurrency:
 
 jobs:
   control:
+    # Archived while #124 is the sole authorized workstream; prevents historical replay.
+    if: ${{ false }}
     runs-on: [self-hosted, windows, x64, batlab]
     timeout-minutes: 90
     steps:
       - name: Checkout private control scripts
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
 
       - name: Execute bounded laboratory job
         shell: powershell

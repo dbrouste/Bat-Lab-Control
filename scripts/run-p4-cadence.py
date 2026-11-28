@@ -206,8 +206,8 @@ def git(repo, *args, env=None):
     return run_cmd(["git", "-C", str(repo), *args], env=env, timeout=120)
 
 
-def request(method, endpoint, payload=None):
-    token = os.environ["GH_P4_CONTROL_TOKEN"]
+def request(method, endpoint, payload=None, *, token=None):
+    token = os.environ["GH_P4_CONTROL_TOKEN"] if token is None else token
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     url = "https://api.github.com/repos/" + OWNER_REPO + endpoint
     req = urllib.request.Request(url, data=data, method=method, headers={
@@ -590,7 +590,8 @@ def run_p45a(root, python, task):
     continue_bounded_backlog("p45a")
 
 
-def run():
+def _retired_run():
+    raise RuntimeError("Historical scheduler retired; only P4.5b is authorized")
     existing = already_blocked()
     if existing:
         print("P4_AUTONOMY_PAUSED:", existing["html_url"])
@@ -605,7 +606,9 @@ def run():
     if not py.is_file():
         raise RuntimeError("Runner laboratory Python not installed")
     if task["id"] == "p45a":
-        run_p45a(root, py, task)
+        # P4.5a is already complete. Missing local receipts or closing #123
+        # must never turn the calibration-only #124 approval into replay access.
+        print("P4_SCIENTIFIC_WAIT: P4.5a replay prohibited; P4.5b execution gate not validated", flush=True)
         return
     with tempfile.TemporaryDirectory(prefix="batlab-p4-") as tmp:
         work = Path(tmp)
@@ -713,7 +716,46 @@ def run():
         continue_bounded_backlog(task["id"])
 
 
+def run():
+    """The production science lane can select only the authorized P4.5b task."""
+    from scripts.p45b_runtime import run_cycle
+    run_cycle(sys.modules[__name__])
+
+
+def technical_checks():
+    """Explicit source-only lane; no scientific dispatch or AI admission."""
+    root = Path(__file__).resolve().parents[1]
+    # Fixed test entrypoint, never accept caller-supplied paths or commands.
+    # Isolated Python ignores PYTHONPATH and user site packages.
+    subprocess.run(
+        [sys.executable, "-I", "-B", "-m", "unittest", "discover",
+         "-s", str(root / "tests"), "-p", "test_p45b_features.py", "-v"],
+        cwd=root, check=True, timeout=120, env=codex_env(),
+    )
+    print("P4_TECHNICAL_CHECKS_PASSED: p45b", flush=True)
+
+
+def technical_development():
+    """Source-only queue; scientific lock never grants technical permissions."""
+    from scripts.p4_technical import run_cycle
+    run_cycle(sys.modules[__name__])
+
+
 if __name__ == "__main__":
+    # This lane is intentionally outside the scientific blocker and AI session.
+    # It cannot select tasks, publish changes, or invoke the scientific runner.
+    if sys.argv[1:] == ["--technical-checks"]:
+        technical_checks()
+        sys.exit(0)
+    if sys.argv[1:] == ["--technical-development"]:
+        try:
+            with ai_session():
+                technical_development()
+        except QuotaDeferred:
+            pass
+        sys.exit(0)
+    if sys.argv[1:]:
+        sys.exit("Unknown cadence mode; no execution")
     try:
         with ai_session():
             run()

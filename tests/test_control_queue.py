@@ -274,7 +274,8 @@ class IntegrationTests(unittest.TestCase):
         self.assertIn("schedule:", content)
         self.assertNotIn("workflow_dispatch", content)
         self.assertIn("group: batlab-autonomous-maintenance", content)
-        self.assertIn("ref: main", content)
+        self.assertIn("ref: ${{ github.sha }}", content)
+        self.assertIn("if: ${{ false }}", content)
 
     def test_existing_ai_boundaries_refuse_before_executor(self):
         from ai_quota.engine import Decision

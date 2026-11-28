@@ -16,12 +16,15 @@ concurrency:
 jobs:
   export:
     name: P4.2h reproduce P4.2g selected V4 tracks and export native GUI review
+    # Archived while #124 is the sole authorized workstream; prevents historical replay.
+    if: ${{ false }}
     runs-on: [self-hosted, windows, x64, batlab]
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
           fetch-depth: 2
       - name: Build sealed calibration-only native scientific review workspace
         shell: powershell

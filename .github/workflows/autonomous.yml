@@ -21,6 +21,8 @@ concurrency:
 jobs:
   autonomous:
     name: Bounded autonomous maintenance (develop only)
+    # Archived while #124 is the sole authorized workstream; prevents historical replay.
+    if: ${{ false }}
     runs-on: [self-hosted, windows, x64, batlab]
     timeout-minutes: 180
     env:
@@ -29,9 +31,10 @@ jobs:
       PYTHONIOENCODING: 'utf-8'
     steps:
       - name: Checkout trusted private controller
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - name: Self-test autonomy guardrails
         shell: powershell
         env:

@@ -3,31 +3,51 @@ name: Bat Lab - P4 cadence controller safety contracts
 on:
   pull_request:
     branches: [main]
-    paths:
-      - 'scripts/run-p4-cadence.py'
-      - 'tests/test_p4_cadence.py'
-      - '.github/workflows/p4-cadence-contracts.yml'
+  workflow_dispatch:
+    inputs:
+      reviewed_sha:
+        description: Exact tested and independently reviewed source commit
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   controller-safety:
-    runs-on: [self-hosted, windows, x64, batlab]
+    runs-on: windows-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - name: Install synthetic test dependencies
+        run: python -m pip install numpy==2.3.5 scipy==1.16.3 soundfile==0.13.1 PyYAML==6.0.2 matplotlib==3.10.7
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          ref: ${{ inputs.reviewed_sha || github.sha }}
       - name: P4 syntax and synthetic controller contracts (no corpus)
         shell: powershell
         env:
           PYTHONUTF8: '1'
           PYTHONIOENCODING: 'utf-8'
           PYTHONNOUSERSITE: '1'
+          P4_REVIEWED_SHA: ${{ inputs.reviewed_sha }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $env:TEMP = $env:RUNNER_TEMP
+          $env:TMP = $env:RUNNER_TEMP
+          if ('${{ github.event_name }}' -eq 'workflow_dispatch') {
+            if ($env:P4_REVIEWED_SHA -notmatch '^[0-9a-f]{40}$' -or $env:GITHUB_SHA -ne $env:P4_REVIEWED_SHA) {
+              throw 'Dispatched branch moved from reviewed commit'
+            }
+          }
+          & python -B scripts/p4_normalize_source.py
+          if ($LASTEXITCODE -ne 0) { throw 'Controller source normalization failed' }
           & python -B -m py_compile .\scripts\run-p4-cadence.py .\tests\test_p4_cadence.py
           if ($LASTEXITCODE -ne 0) { throw 'P4 syntax verification failed' }
-          & python -B -m unittest discover -s tests -p test_p4_cadence.py -v
+          & python -B scripts/run-p4-contract-tests.py
           if ($LASTEXITCODE -ne 0) { throw 'P4 controller safety contracts failed' }
+          & python -B scripts/run-control-tests.py
+          if ($LASTEXITCODE -ne 0) { throw 'Quota and request queue contracts failed' }

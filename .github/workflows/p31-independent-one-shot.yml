@@ -16,13 +16,16 @@ concurrency:
 jobs:
   p31-independent-test:
     name: Validate immutable freeze, atomically claim, run held-out ONCE
+    # Archived while #124 is the sole authorized workstream; prevents historical replay.
+    if: ${{ false }}
     runs-on: [self-hosted, windows, x64, batlab]
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 2
           persist-credentials: false
+          ref: ${{ github.sha }}
       - name: P3.1 exact signed-off proof, durable one-shot gate and independent evaluation
         shell: powershell
         env:

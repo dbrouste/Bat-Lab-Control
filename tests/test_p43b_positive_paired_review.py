@@ -16,7 +16,7 @@ from scripts.p43b_positive_paired_review import (
 
 
 def fixture(tmp):
-    root = Path(tmp)
+    root = Path(tmp).resolve()
     old = root/"p42h"
     dataset = root/"dataset-v1"
     stage = root/"new-review"
