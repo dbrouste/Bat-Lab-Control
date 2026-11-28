@@ -590,7 +590,8 @@ def run_p45a(root, python, task):
     continue_bounded_backlog("p45a")
 
 
-def run():
+def _retired_run():
+    raise RuntimeError("Historical scheduler retired; only P4.5b is authorized")
     existing = already_blocked()
     if existing:
         print("P4_AUTONOMY_PAUSED:", existing["html_url"])
@@ -713,6 +714,12 @@ def run():
         url = push_and_merge(repo, task, base)
         print("P4_AUTONOMY_MERGED:", task["id"], url, flush=True)
         continue_bounded_backlog(task["id"])
+
+
+def run():
+    """The production science lane can select only the authorized P4.5b task."""
+    from scripts.p45b_runtime import run_cycle
+    run_cycle(sys.modules[__name__])
 
 
 def technical_checks():

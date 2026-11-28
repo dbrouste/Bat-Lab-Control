@@ -14,10 +14,24 @@ from types import SimpleNamespace
 MODULE_PATH = Path(__file__).resolve().parents[1] / "scripts" / "run-p4-cadence.py"
 spec = importlib.util.spec_from_file_location("p4_cadence", MODULE_PATH)
 p4 = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = p4
 spec.loader.exec_module(p4)
 
 
 class P4CadenceContracts(unittest.TestCase):
+    def test_production_entrypoint_never_selects_historical_backlog(self):
+        with patch('scripts.p45b_runtime.run_cycle') as cycle, \
+             patch.object(p4, 'task_needed') as needed, patch.object(p4, 'run_p45a') as old, \
+             patch.object(p4, 'invoke_codex') as generation:
+            p4.run()
+        cycle.assert_called_once_with(p4)
+        needed.assert_not_called(); old.assert_not_called(); generation.assert_not_called()
+
+    def test_historical_entrypoint_is_unconditionally_retired(self):
+        with patch.object(p4, 'already_blocked') as blocked, patch.object(p4, 'task_needed') as needed:
+            with self.assertRaisesRegex(RuntimeError, 'retired'): p4._retired_run()
+        blocked.assert_not_called(); needed.assert_not_called()
+
     def test_tasks_are_finite_predeclared_and_nonproduction(self):
         self.assertEqual([t["id"] for t in p4.TASKS],
                          ["p43k", "p43l", "p43m", "p43n", "p43o", "p43p", "p43q",
@@ -43,26 +57,11 @@ class P4CadenceContracts(unittest.TestCase):
         self.assertNotIn("OTHER_SECRET", env)
         self.assertEqual(env["SAFE_FLAG"], "yes")
 
-    def test_known_blocker_aborts_without_task(self):
-        with patch.object(p4, "already_blocked",
-                          return_value={"html_url": "https://github.com/example/issue"}), \
-             patch.object(p4, "task_needed") as task:
-            p4.run()
-        task.assert_not_called()
 
-    def test_exhausted_preapproved_tasks_stops_for_human(self):
-        with patch.object(p4, "already_blocked", return_value=None), \
-             patch.object(p4, "task_needed", return_value=False), \
-             patch.object(p4, "replay_completed_protocol") as replay, \
-             patch.object(p4, "block") as blocked:
-            p4.run()
-        replay.assert_not_called()
-        blocked.assert_called_once()
-        self.assertIn("human scientific decision", blocked.call_args.args[0])
 
     def test_bounded_same_scope_repair_contract(self):
         import inspect
-        source = inspect.getsource(p4.run)
+        source = inspect.getsource(p4._retired_run)
         self.assertIn("for attempt in range(3)", source)
         self.assertIn("P4_AUTONOMY_TEST_REPAIR", source)
         self.assertIn("assert_only_expected_new_files(repo, task, base)", source)
@@ -70,7 +69,7 @@ class P4CadenceContracts(unittest.TestCase):
 
     def test_real_calibration_project_not_confined_to_source_checkout(self):
         import inspect
-        source = inspect.getsource(p4.run)
+        source = inspect.getsource(p4._retired_run)
         self.assertIn("calibration --project path OUTSIDE", source)
         self.assertIn("Validate the project", source)
 
@@ -105,7 +104,7 @@ class P4CadenceContracts(unittest.TestCase):
 
     def test_finite_backlog_requires_human_before_detector_changes(self):
         import inspect
-        source = inspect.getsource(p4.run)
+        source = inspect.getsource(p4._retired_run)
         self.assertIn("All P4.3k–P4.4e preapproved", source)
         self.assertIn("human scientific decision", source)
 
@@ -144,7 +143,7 @@ class P4CadenceContracts(unittest.TestCase):
 
     def test_synthetic_tasks_never_receive_external_calibration_instruction(self):
         import inspect
-        source = inspect.getsource(p4.run)
+        source = inspect.getsource(p4._retired_run)
         self.assertIn('if task["id"] == "p43k" else', source)
         self.assertIn("This task is strictly synthetic/source-only", source)
         self.assertIn("Do not request --project", source)
@@ -152,7 +151,7 @@ class P4CadenceContracts(unittest.TestCase):
 
     def test_codex_generation_timeout_is_bounded_and_stops(self):
         import inspect
-        source = inspect.getsource(p4.run)
+        source = inspect.getsource(p4._retired_run)
         self.assertIn('timeout=900', source)
         self.assertIn('except subprocess.TimeoutExpired as exc:', source)
         self.assertIn('Codex initial generation timeout', source)
@@ -206,51 +205,7 @@ class P4CadenceContracts(unittest.TestCase):
         self.assertIn("p43k", p4.TASKS[0]["id"])
         self.assertIn("p43l", p4.TASKS[1]["id"])
 
-    def test_synthetic_repair_never_receives_real_project_instruction(self):
-        import json
-        task = next(t for t in p4.TASKS if t["id"] == "p44e")
-        prompts = []
-        def clone(args, **kwargs):
-            Path(args[-1]).mkdir()
-        def invoke(repo, prompt, out, **kwargs):
-            prompts.append(prompt)
-            for name in (task["script"], task["test"]):
-                item = repo / name
-                item.parent.mkdir(exist_ok=True)
-                item.write_text("# synthetic fixture\n")
-            return json.dumps({"approved": True,
-                "reason": "Independent scientific checks approved source-only fixtures"})
-        with tempfile.TemporaryDirectory() as tmp:
-            py = Path(tmp) / ".venv/Scripts/python.exe"
-            py.parent.mkdir(parents=True)
-            py.touch()
-            with patch.dict(os.environ, {"BATLAB_REPO_PATH": tmp}), \
-                 patch.object(p4, "already_blocked", return_value=None), \
-                 patch.object(p4, "task_needed", side_effect=lambda t: t == task), \
-                 patch.object(p4, "run_cmd", side_effect=clone), \
-                 patch.object(p4, "git", side_effect=["base", "", ""]), \
-                 patch.object(p4, "invoke_codex", side_effect=invoke), \
-                 patch.object(p4, "assert_only_expected_new_files"), \
-                 patch.object(p4, "tests", side_effect=[RuntimeError("fixture failure"), {}]), \
-                 patch.object(p4, "push_and_merge", return_value="mock-pr"), \
-                 patch.object(p4, "continue_bounded_backlog"):
-                p4.run()
-        self.assertEqual(len(prompts), 3)
-        for prompt in prompts[:2]:
-            self.assertIn("strictly synthetic/source-only", prompt)
-            self.assertIn("Do not request --project", prompt)
-            self.assertNotIn("MUST accept", prompt)
-            self.assertNotIn("MUST be accepted", prompt)
-            self.assertNotIn("Validate the project", prompt)
 
-    def test_exhausted_backlog_never_replays_a_previous_benchmark(self):
-        with patch.object(p4, "already_blocked", return_value=None), \
-             patch.object(p4, "task_needed", return_value=False), \
-             patch.object(p4, "replay_completed_protocol") as replay, \
-             patch.object(p4, "block") as stop:
-            p4.run()
-        replay.assert_not_called()
-        stop.assert_called_once()
 
     def test_p43q_report_gate_requires_synthetic_security_fields(self):
         import json
@@ -279,23 +234,6 @@ class P4CadenceContracts(unittest.TestCase):
 class P45aCadenceContracts(unittest.TestCase):
     task = p4.TASKS[-1]
 
-    def test_completed_benchmark_never_replays_after_global_unlock(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            python = Path(tmp) / ".venv/Scripts/python.exe"
-            python.parent.mkdir(parents=True)
-            python.touch()
-            with patch.dict(os.environ, {"BATLAB_REPO_PATH": tmp}), \
-                 patch.object(p4, "already_blocked", return_value=None), \
-                 patch.object(p4, "task_needed", side_effect=lambda t: t["id"] == "p45a"), \
-                 patch.object(p4, "run_p45a") as benchmark, \
-                 patch.object(p4, "invoke_codex") as generation, \
-                 patch.object(p4, "push_and_merge") as publish:
-                p4.run()
-            benchmark.assert_not_called()
-            generation.assert_not_called()
-            publish.assert_not_called()
-        with self.assertRaisesRegex(ValueError, "separately authorized"):
-            p4.tests(Path(tmp), python, self.task, Path(tmp))
 
     def test_missing_scope_never_starts_codex_or_execution(self):
         with patch.dict(os.environ, {}, clear=True), patch.object(p4, "invoke_codex") as codex:

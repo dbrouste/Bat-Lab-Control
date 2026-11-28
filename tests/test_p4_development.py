@@ -265,6 +265,31 @@ class CycleTests(unittest.TestCase):
             technical.finish_publication(self.api, queue, technical.PREFLIGHT, {"pr": 9, "commit": "tested"})
         self.assertTrue(all(call.args[0] == "GET" for call in self.api.request.call_args_list))
 
+    def test_bootstrap_reconciliation_requires_real_merge_identical_bytes_and_strict_policy(self):
+        import base64
+        root=self.state/'integrated'
+        for key in ('script','test'):
+            path=root/technical.PREFLIGHT[key];path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_bytes(b'# fictional independently reviewed source\n')
+        evidence={'patch_sha256':technical.patch_digest(root,technical.PREFLIGHT)}
+        queue=Mock()
+        self.api.request.return_value={'merged':False}
+        technical.reconcile_parent(self.api,queue,technical.PREFLIGHT,root,evidence)
+        self.assertEqual(queue.update.call_args.args[1],'WAITING_FOR_RUNNER')
+        queue.reset_mock()
+        parent=dict(merged=True,base={'ref':'main'},head={'repo':{'full_name':self.api.OWNER_REPO}},merge_commit_sha='merged')
+        encoded=base64.b64encode(b'# fictional independently reviewed source\n').decode()
+        self.api.request.side_effect=[parent,protected(),{'status':'ahead'},
+            {'encoding':'base64','content':encoded},{'encoding':'base64','content':encoded}]
+        with patch.object(technical,'approval',return_value=True):
+            technical.reconcile_parent(self.api,queue,technical.PREFLIGHT,root,evidence)
+        self.assertEqual(queue.update.call_args.args[1],'COMPLETED')
+        queue.reset_mock()
+        self.api.request.side_effect=[parent,protected(),{'status':'ahead'},{'encoding':'base64','content':'Zm9yZ2Vk'}]
+        with self.assertRaisesRegex(technical.DeploymentBlocked,'bytes'):
+            technical.reconcile_parent(self.api,queue,technical.PREFLIGHT,root,evidence)
+        queue.update.assert_not_called()
+
     def test_missing_policy_permission_is_human_block_and_never_merge(self):
         queue = DevelopmentQueue(self.state / "development.sqlite3")
         queue.register(technical.PREFLIGHT)

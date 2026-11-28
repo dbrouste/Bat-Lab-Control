@@ -1,5 +1,6 @@
 """One bounded, restartable source-only development task per cadence cycle."""
 import hashlib
+import base64
 import json
 import os
 from pathlib import Path
@@ -93,6 +94,42 @@ def require_permission(api, action):
         raise DeploymentBlocked("task authorization unavailable or revoked for " + action)
 
 
+def require_policy(api):
+    token = os.environ.get("GH_P4_POLICY_READ_TOKEN")
+    if not token:
+        raise DeploymentBlocked("missing GH_P4_POLICY_READ_TOKEN with Administration read permission")
+    try:
+        validate_protection(api.request("GET", "/branches/main/protection", token=token))
+    except ValueError as exc:
+        raise DeploymentBlocked(str(exc)) from None
+
+
+def reconcile_parent(api, queue, task, root, evidence):
+    """Complete the bootstrap only from an actually merged identical parent PR."""
+    if patch_digest(root, task) != evidence["patch_sha256"]:
+        raise DeploymentBlocked("integrated bootstrap source differs from independently reviewed patch")
+    parent = api.request("GET", "/pulls/125")
+    if not parent.get("merged"):
+        queue.update(task["id"], "WAITING_FOR_RUNNER", error="parent PR 125 not merged", retry_at=time.time() + 600)
+        return
+    if (parent.get("base", {}).get("ref") != "main"
+            or parent.get("head", {}).get("repo", {}).get("full_name") != api.OWNER_REPO
+            or not parent.get("merge_commit_sha")):
+        raise DeploymentBlocked("bootstrap parent identity mismatch")
+    require_policy(api)
+    merge = parent["merge_commit_sha"]
+    comparison = api.request("GET", "/compare/" + merge + "...main")
+    if comparison.get("status") not in ("identical", "ahead"):
+        raise DeploymentBlocked("bootstrap merge is not in protected main")
+    for key in ("script", "test"):
+        remote = api.request("GET", "/contents/" + task[key] + "?ref=" + merge)
+        if remote.get("encoding") != "base64" or base64.b64decode(remote["content"]) != (root / task[key]).read_bytes():
+            raise DeploymentBlocked("merged bootstrap bytes differ from reviewed source")
+    require_permission(api, "source_review")
+    queue.update(task["id"], "COMPLETED", evidence={"parent_pr": 125, "merge_commit": merge,
+                 "completion": "verified identical bootstrap source in protected main"})
+
+
 def publish(api, repo, task, base, evidence):
     if not approval(api, "technical_merge", independent_review=True, tests_verified=True):
         raise ValueError("technical publication authorization revoked")
@@ -156,14 +193,7 @@ def finish_publication(api, queue, task, evidence):
     # The REST merge endpoint has a head-SHA guard but no base-SHA guard. Strict
     # server-side protection is required to close the check/merge race, including
     # for an administrator's token. Never silently downgrade this requirement.
-    policy_token = os.environ.get("GH_P4_POLICY_READ_TOKEN")
-    if not policy_token:
-        raise DeploymentBlocked("missing GH_P4_POLICY_READ_TOKEN with Administration read permission")
-    protection = api.request("GET", "/branches/main/protection", token=policy_token)
-    try:
-        validate_protection(protection)
-    except ValueError as exc:
-        raise DeploymentBlocked(str(exc)) from None
+    require_policy(api)
     if not approval(api, "technical_merge", independent_review=True, tests_verified=True):
         raise ValueError("technical merge authorization revoked")
     result = api.request("PUT", "/pulls/" + str(evidence["pr"]) + "/merge",
@@ -217,7 +247,10 @@ def run_cycle(api, *, publish_enabled=True):
                     return
                 # No new AI session for an already tested and reviewed patch.
                 if (root / task["script"]).exists():
-                    raise DeploymentBlocked("reviewed source already integrated; verify parent PR completion before publication")
+                    if (evidence.get("independent_review") or {}).get("approved") is not True:
+                        raise DeploymentBlocked("bootstrap requires exact-patch independent approval")
+                    reconcile_parent(api, queue, task, root, evidence)
+                    return
                 evidence.update(publish(api, repo, task, evidence["base"], evidence))
                 queue.update(identity, "WAITING_FOR_RUNNER", evidence=evidence, retry_at=time.time() + 600)
                 return
@@ -301,6 +334,9 @@ def run_cycle(api, *, publish_enabled=True):
                 return
             # A crash during publication remains BLOCKED_HUMAN, never creates a
             # second PR. Quota waits occur only before this deterministic stage.
+            if (root / task['script']).exists():
+                reconcile_parent(api, queue, task, root, evidence)
+                return
             evidence.update(publish(api, repo, task, base, evidence))
             queue.update(identity, "WAITING_FOR_RUNNER", evidence=evidence, retry_at=time.time() + 600)
         except QuotaDeferred as exc:
