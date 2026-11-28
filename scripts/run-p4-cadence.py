@@ -713,7 +713,27 @@ def run():
         continue_bounded_backlog(task["id"])
 
 
+def technical_checks():
+    """Explicit source-only lane; no scientific dispatch or AI admission."""
+    root = Path(__file__).resolve().parents[1]
+    # Fixed test entrypoint, never accept caller-supplied paths or commands.
+    # Isolated Python ignores PYTHONPATH and user site packages.
+    subprocess.run(
+        [sys.executable, "-I", "-B", "-m", "unittest", "discover",
+         "-s", str(root / "tests"), "-p", "test_p45b_features.py", "-v"],
+        cwd=root, check=True, timeout=120,
+    )
+    print("P4_TECHNICAL_CHECKS_PASSED: p45b", flush=True)
+
+
 if __name__ == "__main__":
+    # This lane is intentionally outside the scientific blocker and AI session.
+    # It cannot select tasks, publish changes, or invoke the scientific runner.
+    if sys.argv[1:] == ["--technical-checks"]:
+        technical_checks()
+        sys.exit(0)
+    if sys.argv[1:]:
+        sys.exit("Unknown cadence mode; no execution")
     try:
         with ai_session():
             run()
