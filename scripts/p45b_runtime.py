@@ -178,6 +178,8 @@ def run_cycle(api):
             if not verified_approval(api.request('GET','/issues/124')) or api.already_blocked():
                 raise DeploymentBlocked('scientific authorization changed during isolation probe')
             quota_launch=scientific_quota_gate(quota,'launch')
+            if not verified_approval(api.request('GET','/issues/124')) or api.already_blocked():
+                raise DeploymentBlocked('scientific authorization changed during final quota collection')
             started=dict(task='p45b-diagnostic-v1',run_id=os.environ.get('GITHUB_RUN_ID'),
                 started_at=time.time(),scientific_reservation=uuid.uuid4().hex,
                 quota_preflight=quota_preflight,quota_launch=quota_launch,ai_session_created=False,source_review=review,

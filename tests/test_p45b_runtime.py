@@ -138,6 +138,23 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(quota.summary()['active'],1)
         quota.finish(active.reservation,'success')
 
+    def test_revocation_during_final_quota_collection_prevents_started_and_launch(self):
+        bundle={'preflight':{}}
+        fake=Mock();fake.bootstrap.return_value='fictional bootstrap passed'
+        snapshot={'root':self.root/'frozen','index':self.root/'source-index.json','index_sha256':'a'*64}
+        approval=[True]
+        def gate(quota,phase):
+            if phase=='launch':approval[0]=False
+            return {'allowed':True,'phase':phase,'ai_session_created':False}
+        with patch.object(runtime,'verified_approval',side_effect=lambda _:approval[0]),patch.object(runtime,'require_policy'), \
+             patch.object(runtime,'require_review',return_value={'source_sha256':'fictional'}), \
+             patch.object(runtime,'load_reference',return_value=bundle),patch.object(runtime,'validate_bundle'), \
+             patch.object(runtime,'scientific_quota_gate',side_effect=gate), \
+             patch('scripts.p45b_sources.export',return_value=snapshot),patch('scripts.p45b_sandbox.ScientificWorker',return_value=fake):
+            with self.assertRaisesRegex(DeploymentBlocked,'final quota'):runtime.run_cycle(self.api)
+        fake.command.assert_not_called()
+        self.assertFalse((self.state/'p45b-diagnostic-v1/started.json').exists())
+
     def test_scientific_profile_has_no_dataset_root_no_auth_and_no_network(self):
         worker=object.__new__(ScientificWorker)
         worker.repo=self.root/'source';worker.home=self.root/'config';worker.home.mkdir()
