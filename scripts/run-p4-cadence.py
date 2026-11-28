@@ -726,11 +726,91 @@ def technical_checks():
     print("P4_TECHNICAL_CHECKS_PASSED: p45b", flush=True)
 
 
+def technical_development():
+    """One bounded source-only task; never call the scientific dispatcher."""
+    root = Path(__file__).resolve().parents[1]
+    # Only the explicitly authorized synthetic preflight contract is eligible.
+    task = {
+        "id": "p45b-preflight",
+        "script": "scripts/p45b_preflight.py",
+        "test": "tests/test_p45b_preflight.py",
+    }
+    if not os.environ.get("BATLAB_CONTROL_STATE_DIR"):
+        raise ValueError("Technical development requires persistent state")
+    if os.environ.get("BATLAB_QUOTA_MODE") != "active":
+        print("P4_TECHNICAL_WAIT: active quota enforcement required", flush=True)
+        return
+    authorization = request("GET", "/issues/124")
+    blocker = already_blocked()
+    if (authorization.get("state") != "open" or not blocker
+            or blocker.get("number") != 123):
+        print("P4_TECHNICAL_WAIT: authorization or blocker identity changed", flush=True)
+        return
+    if (root / task["script"]).exists() or (root / task["test"]).exists():
+        print("P4_TECHNICAL_WAIT: preflight source already present; review required", flush=True)
+        return
+    # Reserve once, before AI generation. Failure or quota deferral after
+    # reservation requires review, not repeated generation every ten minutes.
+    state = Path(os.environ["BATLAB_CONTROL_STATE_DIR"]) / "p45b-technical-preflight"
+    if state.exists():
+        print("P4_TECHNICAL_WAIT: existing attempt requires review", flush=True)
+        return
+    with admission("p45b-technical-preflight"):
+        state.mkdir(exist_ok=False)
+    with tempfile.TemporaryDirectory(prefix="p45b-source-") as tmp:
+        work = Path(tmp)
+        repo = work / "controller"
+        run_cmd(["git", "clone", "--quiet", "--local", str(root), str(repo)])
+        base = git(repo, "rev-parse", "HEAD")
+        git(repo, "remote", "set-url", "origin", "https://github.com/" + OWNER_REPO + ".git")
+        invoke_codex(repo,
+            "Create only scripts/p45b_preflight.py and tests/test_p45b_preflight.py. "
+            "Implement a pure in-memory synthetic contract validator for P4.5b: "
+            "calibration only, 184 exhaustive negative WAV, 653 events, 153 matched "
+            "positive references, explicit provenance and P4.5a result pin "
+            "bc357be196809f7f19504981ba55cb45fc352c53cae63bd8eb7edf2d1a9988d0. "
+            "Reject unknown fields, partitions, duplicate IDs, missing provenance "
+            "and mismatched counts. No file or network access in generated validator; "
+            "no real data, P3, V4 imports, external paths, subprocesses or benchmark. "
+            "Use standard library and synthetic unittest fixtures only. "
+            "Do not edit existing files or access anything outside source checkout.",
+            work / "dev.txt")
+        assert_only_expected_new_files(repo, task, base)
+        run_cmd([sys.executable, "-I", "-B", "-m", "unittest", "discover",
+                 "-s", "tests", "-p", "test_p45b_preflight.py", "-v"],
+                cwd=repo, env=codex_env(), timeout=120)
+        before = [(repo / task[k]).read_bytes() for k in ("script", "test")]
+        review = invoke_codex(repo,
+            "Review only scripts/p45b_preflight.py and tests/test_p45b_preflight.py. "
+            "Reject any real data access, external I/O, scientific execution, "
+            "weak validation, or invented evidence. Check calibration-only counts "
+            "and provenance. No edits, network or external files. Return ONLY JSON "
+            "with approved boolean and specific reason.",
+            work / "review.json", sandbox="read-only", timeout=360)
+        require_approved_scientific_review(review)
+        assert_only_expected_new_files(repo, task, base)
+        if before != [(repo / task[k]).read_bytes() for k in ("script", "test")]:
+            raise ValueError("Technical review changed files")
+        # Persist reviewed source for explicit PR publication; no automatic
+        # scientific dispatch or merge from this initial technical lane.
+        for k in ("script", "test"):
+            (state / Path(task[k]).name).write_bytes((repo / task[k]).read_bytes())
+        (state / "review.json").write_text(review, encoding="utf-8")
+        print("P4_TECHNICAL_REVIEWED: p45b-preflight", flush=True)
+
+
 if __name__ == "__main__":
     # This lane is intentionally outside the scientific blocker and AI session.
     # It cannot select tasks, publish changes, or invoke the scientific runner.
     if sys.argv[1:] == ["--technical-checks"]:
         technical_checks()
+        sys.exit(0)
+    if sys.argv[1:] == ["--technical-development"]:
+        try:
+            with ai_session():
+                technical_development()
+        except QuotaDeferred:
+            pass
         sys.exit(0)
     if sys.argv[1:]:
         sys.exit("Unknown cadence mode; no execution")
