@@ -10,8 +10,11 @@ import base64
 import io
 import re
 import zipfile
+from contextlib import contextmanager
 
-from ai_quota.runtime import state_directory, admission, QuotaDeferred, manager
+from ai_quota.runtime import state_directory, QuotaDeferred, manager
+from ai_quota.provider import collect
+from ai_quota.engine import decide, Decision
 from control_queue.development import cycle_lock, DevelopmentQueue
 from scripts.p4_authorization import authorize, verified_approval
 from scripts.p4_technical import require_policy, DeploymentBlocked, PREFLIGHT
@@ -81,6 +84,39 @@ def require_technical_completion(state):
         raise DeploymentBlocked('technical preflight task not completed in protected main')
 
 
+def scientific_quota_gate(quota,phase):
+    """Real reserve gate for local computation; never create a provider session."""
+    if quota.policy.reserve_percent!=20 or quota.policy.overdrive(time.time()):
+        raise DeploymentBlocked('P45b requires the 20 percent reserve with no overdrive')
+    if os.environ.get('BATLAB_QUOTA_MODE')!='active':
+        raise DeploymentBlocked('active quota policy required for scientific admission')
+    snapshot=collect()
+    now=time.time()
+    decision=decide(quota.policy,snapshot,now)
+    quota.record_snapshot(snapshot)
+    # An uncertain model worker is never ignored or cleared by this local lane.
+    summary=quota.summary()
+    if decision.allowed and summary['active']:
+        decision=Decision(False,'BUSY','active or uncertain AI reservation',retry_at=now+600)
+    if decision.allowed and summary['last_finished'] is not None and snapshot.observed_at<=summary['last_finished']:
+        decision=Decision(False,'UNKNOWN','fresh quota reading required after previous session',retry_at=now+600)
+    receipt=dict(phase=phase,allowed=decision.allowed,mode=decision.mode,reason=decision.reason,
+        checked_at=now,reserve_percent=20,ai_session_created=False,retry_at=decision.retry_at)
+    if snapshot is not None:
+        receipt.update(observed_at=snapshot.observed_at,windows=[dict(name=w.name,
+            remaining_percent=w.remaining_percent,resets_at=w.resets_at) for w in snapshot.windows])
+    print('P45B_QUOTA_GATE: '+json.dumps(receipt,sort_keys=True),flush=True)
+    if not decision.allowed:raise QuotaDeferred(decision)
+    return receipt
+
+
+@contextmanager
+def scientific_admission(quota):
+    # The caller already holds the shared kernel lock. The exclusive started
+    # receipt below reserves the scientific attempt, rather than an AI session.
+    yield scientific_quota_gate(quota,'preflight')
+
+
 def run_cycle(api):
     root=Path(api.__file__).resolve().parents[1]
     # Never reach a historic task selector, receipt, model generator or benchmark.
@@ -113,7 +149,7 @@ def run_cycle(api):
         quota=manager()
         if quota.policy.reserve_percent!=20 or quota.policy.overdrive(time.time()):
             raise DeploymentBlocked('P45b requires the 20 percent reserve with no overdrive')
-        with admission('p45b-diagnostic-v1:one-shot',quota=quota) as reservation:
+        with scientific_admission(quota) as quota_preflight:
             # Repeat live authorization after quota RPC and before process launch.
             if not verified_approval(api.request('GET','/issues/124')) or api.already_blocked():
                 raise DeploymentBlocked('scientific authorization changed before launch')
@@ -141,8 +177,12 @@ def run_cycle(api):
             (work/'bootstrap.log').write_text(bootstrap,encoding='utf-8')
             if not verified_approval(api.request('GET','/issues/124')) or api.already_blocked():
                 raise DeploymentBlocked('scientific authorization changed during isolation probe')
+            quota_launch=scientific_quota_gate(quota,'launch')
+            if not verified_approval(api.request('GET','/issues/124')) or api.already_blocked():
+                raise DeploymentBlocked('scientific authorization changed during final quota collection')
             started=dict(task='p45b-diagnostic-v1',run_id=os.environ.get('GITHUB_RUN_ID'),
-                started_at=time.time(),quota_reservation=reservation.reservation,source_review=review,
+                started_at=time.time(),scientific_reservation=uuid.uuid4().hex,
+                quota_preflight=quota_preflight,quota_launch=quota_launch,ai_session_created=False,source_review=review,
                 scoped_bundle_sha256=digest,scope=bundle['preflight'],isolation_probe='passed')
             with (work/'started.json').open('x',encoding='utf-8') as handle: json.dump(started,handle)
             try:

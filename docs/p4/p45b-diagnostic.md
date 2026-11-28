@@ -18,7 +18,12 @@ counts and per-record provenance; it does not grant execution by itself.
 
 The supervisor requires live unchanged human issue authorization, a closed #123,
 strict server-side protection and independent approval of exact source bytes.
-It holds the shared kernel lock and uses the real quota admission/reservation.
+It holds the shared kernel lock and checks real, fresh quota strictly above the
+20% reserve, with no overdrive, before setup and again after bootstrap. Unknown,
+stale, pre-previous-session, future or depleted telemetry and any active/uncertain
+AI reservation refuse execution. The durable scientific reservation is distinct
+from a provider session: this deterministic process never starts a model and
+does not create an AI session or change AI budgets, pacing or reservations.
 After a native synthetic isolation probe, an exclusive started receipt prevents
 replay following a crash or partial execution. A completed receipt makes future
 cycles idle. No other task is selected by the production science entrypoint.

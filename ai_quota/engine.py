@@ -259,6 +259,7 @@ class Manager:
                 "reported_tokens": db.execute("SELECT SUM(tokens) FROM sessions").fetchone()[0],
                 "sessions_with_token_data": db.execute("SELECT COUNT(tokens) FROM sessions").fetchone()[0],
                 "active": db.execute("SELECT COUNT(*) FROM sessions WHERE finished IS NULL").fetchone()[0],
+                "last_finished": db.execute("SELECT MAX(finished) FROM sessions").fetchone()[0],
                 "decisions": dict(db.execute("SELECT reason, COUNT(*) FROM events GROUP BY reason")),
                 "quota_observations": db.execute("SELECT COUNT(DISTINCT at) FROM observations").fetchone()[0],
                 "avoided_ai_calls": db.execute("SELECT COALESCE(SUM(count),0) FROM decision_counts WHERE reason!='reserved' AND mode!='LOCAL_ONLY'").fetchone()[0],
