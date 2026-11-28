@@ -206,8 +206,8 @@ def git(repo, *args, env=None):
     return run_cmd(["git", "-C", str(repo), *args], env=env, timeout=120)
 
 
-def request(method, endpoint, payload=None):
-    token = os.environ["GH_P4_CONTROL_TOKEN"]
+def request(method, endpoint, payload=None, *, token=None):
+    token = os.environ["GH_P4_CONTROL_TOKEN"] if token is None else token
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     url = "https://api.github.com/repos/" + OWNER_REPO + endpoint
     req = urllib.request.Request(url, data=data, method=method, headers={

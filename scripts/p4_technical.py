@@ -13,6 +13,10 @@ from control_queue.development import DevelopmentQueue, cycle_lock
 from scripts.p4_authorization import authorize, verified_approval
 from scripts.p4_source_worker import SourceWorker, IsolationUnavailable, WorkerCommandFailed
 
+
+class DeploymentBlocked(ValueError):
+    """Fixed controller-owned diagnostic, safe to persist for human recovery."""
+
 PREFLIGHT = dict(
     id="p45b-preflight-v1", description="Pure in-memory P4.5b scoped preflight",
     priority=100, dependencies=[], permissions=["source_development", "synthetic_tests", "source_review"],
@@ -113,7 +117,11 @@ def publish(api, repo, task, base, evidence):
                  "Patch SHA-256: " + evidence["patch_sha256"] + ". No real corpus accessed; #123 remains open."))
     if pr["head"]["sha"] != head:
         raise ValueError("published PR identity drift")
-    return dict(commit=head, pr=pr["number"], pr_url=pr["html_url"], base=base)
+    # Explicit dispatch is supported with GITHUB_TOKEN and avoids PR-event
+    # suppression/approval. The workflow pins and verifies this exact commit.
+    api.request("POST", "/actions/workflows/p4-cadence-contracts.yml/dispatches",
+                dict(ref=branch, inputs={"reviewed_sha": head}))
+    return dict(commit=head, pr=pr["number"], pr_url=pr["html_url"], base=base, ci_dispatched=True)
 
 
 def finish_publication(api, queue, task, evidence):
@@ -139,13 +147,16 @@ def finish_publication(api, queue, task, evidence):
     # The REST merge endpoint has a head-SHA guard but no base-SHA guard. Strict
     # server-side protection is required to close the check/merge race, including
     # for an administrator's token. Never silently downgrade this requirement.
-    protection = api.request("GET", "/branches/main/protection")
+    policy_token = os.environ.get("GH_P4_POLICY_READ_TOKEN")
+    if not policy_token:
+        raise DeploymentBlocked("missing GH_P4_POLICY_READ_TOKEN with Administration read permission")
+    protection = api.request("GET", "/branches/main/protection", token=policy_token)
     required_status = protection.get("required_status_checks") or {}
     contexts = set(required_status.get("contexts", []))
     contexts.update(c.get("context") for c in required_status.get("checks", []))
     if (required_status.get("strict") is not True or "controller-safety" not in contexts
             or (protection.get("enforce_admins") or {}).get("enabled") is not True):
-        raise ValueError("strict protected main with controller-safety and administrator enforcement required")
+        raise DeploymentBlocked("strict protected main with controller-safety and administrator enforcement required")
     if not approval(api, "technical_merge", independent_review=True, tests_verified=True):
         raise ValueError("technical merge authorization revoked")
     result = api.request("PUT", "/pulls/" + str(evidence["pr"]) + "/merge",
@@ -182,6 +193,9 @@ def run_cycle(api, *, publish_enabled=True):
             row = queue.get(identity)
             evidence = row["evidence"]
             if "pr" in evidence:
+                if not publish_enabled:
+                    queue.update(identity, "WAITING_FOR_RUNNER", error="publication disabled for controller bootstrap")
+                    return
                 finish_publication(api, queue, task, evidence)
                 return
             if os.environ.get("BATLAB_QUOTA_MODE") != "active":
@@ -190,6 +204,16 @@ def run_cycle(api, *, publish_enabled=True):
             work = state / identity
             repo = work / "controller"
             root = Path(api.__file__).resolve().parents[1]
+            if evidence.get("stage") == "publish":
+                if not publish_enabled:
+                    queue.update(identity, "WAITING_FOR_RUNNER", error="reviewed source awaiting parent controller PR")
+                    return
+                # No new AI session for an already tested and reviewed patch.
+                if (root / task["script"]).exists():
+                    raise DeploymentBlocked("reviewed source already integrated; verify parent PR completion before publication")
+                evidence.update(publish(api, repo, task, evidence["base"], evidence))
+                queue.update(identity, "WAITING_FOR_RUNNER", evidence=evidence, retry_at=time.time() + 600)
+                return
             if not evidence:
                 if (root / task["script"]).exists() or work.exists():
                     raise ValueError("existing source/workspace requires reconciliation")
@@ -272,6 +296,12 @@ def run_cycle(api, *, publish_enabled=True):
                          retry_at=exc.decision.retry_at or time.time() + 600)
         except IsolationUnavailable:
             queue.update(identity, "WAITING_FOR_RUNNER", error="source isolation unavailable", retry_at=time.time() + 600)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403, 404, 422):
+                queue.update(identity, "BLOCKED_HUMAN", error="GitHub permission or configuration refusal: HTTP " + str(exc.code))
+                raise
+            queue.update(identity, "WAITING_FOR_RUNNER", error="GitHub service temporarily unavailable",
+                         retry_at=time.time() + 600)
         except urllib.error.URLError:
             # Publication may have reached GitHub despite a lost response.
             # Reconcile its stable branch/PR before any further mutation.
@@ -282,6 +312,9 @@ def run_cycle(api, *, publish_enabled=True):
                          retry_at=time.time() + 600)
         except subprocess.TimeoutExpired:
             queue.update(identity, "BLOCKED_HUMAN", error="worker timeout; verify descendants before recovery")
+            raise
+        except DeploymentBlocked as exc:
+            queue.update(identity, "BLOCKED_HUMAN", error=str(exc))
             raise
         except (ValueError, RuntimeError, OSError, KeyError) as exc:
             # Fixed class name only: avoid secrets and arbitrary worker output.

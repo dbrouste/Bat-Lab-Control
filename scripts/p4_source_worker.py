@@ -63,6 +63,7 @@ class SourceWorker:
         rules = {":root": "deny", ":minimal": "read", ":tmpdir": "deny",
                  ":slash_tmp": "deny", str(self.repo): access,
                  str(self.temp): "write", str(Path(sys.base_prefix)): "read",
+                 str(Path(sys.prefix)): "read",
                  str(self.repo / ".git"): "read", str(self.home): "deny",
                  str(self.repo / ".codex"): "deny", str(self.repo / ".agents"): "deny"}
         lines = ['approval_policy = "never"', 'default_permissions = "p4-source"',

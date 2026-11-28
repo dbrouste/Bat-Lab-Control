@@ -12,6 +12,12 @@ on:
       - 'ai_quota/**'
       - '.github/workflows/p4-ten-minute-loop.yml'
       - '.gitattributes'
+  workflow_dispatch:
+    inputs:
+      reviewed_sha:
+        description: Exact tested and independently reviewed source commit
+        required: true
+        type: string
       - '.github/workflows/p4-cadence-contracts.yml'
 
 permissions:
@@ -25,14 +31,23 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          ref: ${{ inputs.reviewed_sha || github.sha }}
       - name: P4 syntax and synthetic controller contracts (no corpus)
         shell: powershell
         env:
           PYTHONUTF8: '1'
           PYTHONIOENCODING: 'utf-8'
           PYTHONNOUSERSITE: '1'
+          P4_REVIEWED_SHA: ${{ inputs.reviewed_sha }}
         run: |
           $ErrorActionPreference = 'Stop'
+          if ('${{ github.event_name }}' -eq 'workflow_dispatch') {
+            if ($env:P4_REVIEWED_SHA -notmatch '^[0-9a-f]{40}$' -or $env:GITHUB_SHA -ne $env:P4_REVIEWED_SHA) {
+              throw 'Dispatched branch moved from reviewed commit'
+            }
+          }
+          & git -c core.autocrlf=false checkout-index --all --force
+          if ($LASTEXITCODE -ne 0) { throw 'Controller source normalization failed' }
           & python -B -m py_compile .\scripts\run-p4-cadence.py .\tests\test_p4_cadence.py
           if ($LASTEXITCODE -ne 0) { throw 'P4 syntax verification failed' }
           & python -B scripts/run-p4-contract-tests.py

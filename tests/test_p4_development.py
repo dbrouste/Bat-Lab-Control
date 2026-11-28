@@ -152,11 +152,12 @@ class CycleTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.state = Path(self.temp.name)
-        self.api = SimpleNamespace(__file__=__file__, OWNER_REPO="fictional/controller",
+        self.api = SimpleNamespace(__file__=str(self.state / "source/scripts/controller.py"), OWNER_REPO="fictional/controller",
                                   request=Mock(), git=Mock(return_value="base"), run_cmd=Mock(),
                                   assert_only_expected_new_files=Mock(),
                                   require_approved_scientific_review=Mock(), codex_env=lambda: {})
-        self.env = patch.dict(os.environ, BATLAB_CONTROL_STATE_DIR=str(self.state), BATLAB_QUOTA_MODE="active")
+        self.env = patch.dict(os.environ, BATLAB_CONTROL_STATE_DIR=str(self.state), BATLAB_QUOTA_MODE="active",
+                              GH_P4_POLICY_READ_TOKEN="fictional-policy-token")
         self.env.start()
         self.addCleanup(self.env.stop)
 
@@ -211,12 +212,51 @@ class CycleTests(unittest.TestCase):
         worker.assert_not_called()
         quota.assert_not_called()
 
+    def test_bootstrap_never_merges_an_existing_pr(self):
+        queue = DevelopmentQueue(self.state / "development.sqlite3")
+        queue.register(technical.PREFLIGHT)
+        queue.update(technical.PREFLIGHT["id"], "WAITING_FOR_RUNNER", evidence={"pr": 9, "commit": "tested"})
+        with patch.object(technical, "approval", return_value=True), \
+             patch.object(technical, "finish_publication") as publication:
+            technical.run_cycle(self.api, publish_enabled=False)
+        publication.assert_not_called()
+        self.assertEqual(self.row()["state"], "WAITING_FOR_RUNNER")
+
     def test_exact_commit_mismatch_prevents_merge(self):
         queue = Mock()
         self.api.request.return_value = dict(head={"sha": "changed"})
         with self.assertRaisesRegex(ValueError, "head"):
             technical.finish_publication(self.api, queue, technical.PREFLIGHT, {"pr": 9, "commit": "tested"})
         self.assertTrue(all(call.args[0] == "GET" for call in self.api.request.call_args_list))
+
+    def test_missing_policy_permission_is_human_block_and_never_merge(self):
+        queue = DevelopmentQueue(self.state / "development.sqlite3")
+        queue.register(technical.PREFLIGHT)
+        queue.update(technical.PREFLIGHT["id"], "WAITING_FOR_RUNNER",
+                     evidence={"pr": 9, "commit": "tested", "base": "base"})
+        self.api.request.side_effect = [dict(head={"sha": "tested"}, state="open"),
+            {"check_runs": [dict(name="controller-safety", app={"slug": "github-actions"},
+                                 status="completed", conclusion="success")]},
+            {"commit": {"sha": "base"}}]
+        with patch.dict(os.environ, GH_P4_POLICY_READ_TOKEN=""), \
+             patch.object(technical, "approval", return_value=True):
+            with self.assertRaisesRegex(technical.DeploymentBlocked, "Administration read"):
+                technical.run_cycle(self.api)
+        self.assertEqual(self.row()["state"], "BLOCKED_HUMAN")
+        self.assertIn("Administration read", self.row()["last_error"])
+        self.assertTrue(all(call.args[0] == "GET" for call in self.api.request.call_args_list))
+
+    def test_github_permission_refusal_is_not_an_infinite_temporary_wait(self):
+        import urllib.error
+        queue = DevelopmentQueue(self.state / "development.sqlite3")
+        queue.register(technical.PREFLIGHT)
+        queue.update(technical.PREFLIGHT["id"], "WAITING_FOR_RUNNER", evidence={"pr": 9, "commit": "tested"})
+        self.api.request.side_effect = urllib.error.HTTPError("fictional", 403, "forbidden", {}, None)
+        with patch.object(technical, "approval", return_value=True):
+            with self.assertRaises(urllib.error.HTTPError):
+                technical.run_cycle(self.api)
+        self.assertEqual(self.row()["state"], "BLOCKED_HUMAN")
+        self.assertIn("403", self.row()["last_error"])
 
     def test_known_pr_transient_polling_error_remains_recoverable(self):
         import urllib.error
