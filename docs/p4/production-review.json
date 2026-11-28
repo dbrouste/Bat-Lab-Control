@@ -2,8 +2,8 @@
   "schema_version": 1,
   "approved": true,
   "reviewer": "independent_review",
-  "reviewed_commit": "c57d55a56897114dbacf1970189ff5bad94a1fc1",
-  "source_sha256": "525a192e666e6cd598f4493eccf9d073f63eb441a7331aefc236fed39b3e6914",
+  "reviewed_commit": "84037b125712dfd726b1631f7af9b315097ce016",
+  "source_sha256": "75fa52ea303053e524d5fc05f171e2e39d4d5dceaf04e7384ff2a7818c8da3b3",
   "scope": "source and guards only; future scientific results require verification",
   "native_bootstrap": "passed: pinned V4 and geometry, fictional chirp, tracking, acoustic descriptors and figure; zero corpus permissions"
 }
