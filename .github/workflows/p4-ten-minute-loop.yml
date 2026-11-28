@@ -77,5 +77,8 @@ jobs:
             Write-Error 'P4 controller contracts failed; no Codex/development is authorized. Requires recovery of controller tests.'
             exit 1
           }
+          # Deterministic technical checks run even while science is paused.
+          & $python -B .\scripts\run-p4-cadence.py --technical-checks
+          if ($LASTEXITCODE -ne 0) { throw 'P4 technical checks failed; scientific execution refused' }
           & $python -B .\scripts\run-p4-cadence.py
           if ($LASTEXITCODE -ne 0) { throw 'P4 safe-stop: check private blocker issue' }
