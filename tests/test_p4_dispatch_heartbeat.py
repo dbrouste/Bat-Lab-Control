@@ -50,5 +50,23 @@ class HeartbeatTests(unittest.TestCase):
         self.assertEqual(posts[-1][1],'/actions/workflows/p4-heartbeat.yml/dispatches')
         self.assertTrue(all(c[2]=={'ref':'main'} for c in posts))
 
+    def test_transient_failed_tick_does_not_dispatch_and_clock_still_renews(self):
+        now=[0.0];calls=[];first=[True];renewals=[0]
+        def sleep(seconds):self.assertLessEqual(seconds,30);now[0]+=seconds
+        def api(method,path,payload=None):
+            if first[0]:first[0]=False;raise RuntimeError('fictional transient failure')
+            calls.append((method,path,payload))
+            if method=='POST' and path=='/actions/workflows/p4-heartbeat.yml/dispatches':
+                renewals[0]+=1
+                if renewals[0]<3:raise RuntimeError('fictional renewal timeout')
+            return {'total_count':0} if '/runs?' in path else {'state':'active'} if method=='GET' else None
+        with patch.dict(os.environ,{'GITHUB_REPOSITORY':heartbeat.REPOSITORY,'GITHUB_REF':'refs/heads/main',
+                                   'GITHUB_EVENT_NAME':'workflow_dispatch'}):
+            heartbeat.run(api,lambda:now[0],sleep,lambda:now[0])
+        production=[c for c in calls if c[0]=='POST' and 'p4-ten-minute-loop' in c[1]]
+        self.assertEqual(len(production),5)
+        self.assertEqual(renewals[0],3)
+        self.assertLess(now[0],3780)
+
 
 if __name__=='__main__':unittest.main()

@@ -49,18 +49,33 @@ def run(api=request,clock=time.time,sleep=time.sleep,monotonic=time.monotonic):
     if (os.environ.get('GITHUB_REPOSITORY')!=REPOSITORY or os.environ.get('GITHUB_REF')!='refs/heads/main'
             or os.environ.get('GITHUB_EVENT_NAME')!='workflow_dispatch'):
         raise ValueError('heartbeat requires a trusted main workflow_dispatch')
-    deadline=monotonic()+3600
+    started=monotonic()
+    deadline=started+3600
     for _ in range(6):
         target=next_tick(clock())
         while clock()<target:
             if monotonic()>deadline:raise RuntimeError('heartbeat clock exceeded bounded lifetime')
             sleep(min(30,max(.1,target-clock())))
-        result=dispatch_if_idle(api)
+        try:
+            result=dispatch_if_idle(api)
+        except (RuntimeError,ValueError):
+            # Unknown/API-failed ticks never dispatch blindly or kill the clock.
+            result='tick_refused_api_unavailable'
         print('P4_HEARTBEAT: '+json.dumps(dict(at=clock(),result=result)),flush=True)
         if result=='stop':return
-    if api('GET','/actions/workflows/'+HEARTBEAT).get('state')=='active':
-        api('POST','/actions/workflows/'+HEARTBEAT+'/dispatches',{'ref':'main'})
-        print('P4_HEARTBEAT: renewed bounded clock',flush=True)
+    for attempt in range(3):
+        if monotonic()>=started+3780:break
+        try:
+            if api('GET','/actions/workflows/'+HEARTBEAT).get('state')!='active':return
+            # A lost POST reply may leave a pending successor. The heartbeat
+            # concurrency group permits only one active and one pending clock.
+            api('POST','/actions/workflows/'+HEARTBEAT+'/dispatches',{'ref':'main'})
+            print('P4_HEARTBEAT: renewed bounded clock',flush=True)
+            return
+        except (RuntimeError,ValueError):
+            print('P4_HEARTBEAT: renewal API unavailable; attempt '+str(attempt+1),flush=True)
+            if attempt<2:sleep(10)
+    raise RuntimeError('heartbeat renewal refused within bounded lifetime')
 
 
 if __name__=='__main__':run()
