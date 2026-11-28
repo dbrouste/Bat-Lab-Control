@@ -16,9 +16,6 @@ permissions:
 jobs:
   controller-safety:
     runs-on: windows-latest
-    env:
-      TEMP: ${{ runner.temp }}
-      TMP: ${{ runner.temp }}
     timeout-minutes: 10
     steps:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -39,6 +36,8 @@ jobs:
           P4_REVIEWED_SHA: ${{ inputs.reviewed_sha }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $env:TEMP = $env:RUNNER_TEMP
+          $env:TMP = $env:RUNNER_TEMP
           if ('${{ github.event_name }}' -eq 'workflow_dispatch') {
             if ($env:P4_REVIEWED_SHA -notmatch '^[0-9a-f]{40}$' -or $env:GITHUB_SHA -ne $env:P4_REVIEWED_SHA) {
               throw 'Dispatched branch moved from reviewed commit'
