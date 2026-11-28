@@ -35,8 +35,10 @@ Each record has exactly id, partition, coverage, session, wav, wav_sha256,
 annotation_sha256, provenance, negative_event_ids, matched_reference_ids.
 Only partition calibration, coverage exhaustive_no_chirp or partial_positive.
 Wav is a nonempty POSIX relative .wav file under calibration/, with no empty,
-dot, parent, colon, backslash or control characters. IDs/session/provenance
-are nonempty strings. SHA values are lowercase 64 hex. No duplicate record IDs,
+dot, parent, colon, backslash or control characters.
+Reject Windows device names, reserved characters and trailing spaces/dots in
+components; compare casefolded WAV paths to reject Windows path aliases.
+IDs/session/provenance are nonempty strings. SHA values are lowercase 64 hex. No duplicate record IDs,
 WAVs, event IDs or reference IDs. Negative records have no matched references;
 positive records have no negative events and at least one matched reference.
 Exactly 184 negative WAVs, total 653 negative event IDs, 153 matched reference
@@ -242,8 +244,9 @@ def run_cycle(api, *, publish_enabled=True):
                 try:
                     # Include controller-owned acceptance tests; generated tests
                     # alone cannot establish compliance with the requested task.
+                    test_results = {}
                     for pattern in ("test_p45b_preflight_contract.py", "test_p45b_preflight.py"):
-                        worker.run_tests(pattern)
+                        test_results[pattern] = worker.run_tests(pattern)
                     break
                 except WorkerCommandFailed as failure:
                     # Distinguish test failures only after sandbox probe passes.
@@ -263,7 +266,7 @@ def run_cycle(api, *, publish_enabled=True):
             if before != tested:
                 raise ValueError("tests modified source")
             queue.update(identity, "REVIEWING", evidence={"patch_sha256": tested,
-                         "tests": "trusted and generated synthetic tests passed"})
+                         "tests": test_results})
             worker.temp.mkdir()
             worker.verified = False
             worker.probe(review=True)
@@ -279,7 +282,7 @@ def run_cycle(api, *, publish_enabled=True):
             if check_patch(api, repo, task, base) != tested:
                 raise ValueError("independent review modified tested source")
             evidence.update(stage="publish", patch_sha256=tested,
-                            independent_review=json.loads(review), tests="synthetic passed")
+                            independent_review=json.loads(review), tests=test_results)
             queue.update(identity, "REVIEWING", evidence=evidence)
             if not publish_enabled:
                 # Bootstrap the controller PR itself: retain real tested/reviewed

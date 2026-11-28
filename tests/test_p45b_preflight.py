@@ -51,12 +51,22 @@ class PreflightTests(unittest.TestCase):
             "calibration//a.wav", "calibration/./a.wav", "calibration/../a.wav",
             "calibration/C:a.wav", "calibration/a\\b.wav", "calibration/a\x00.wav",
             "calibration/a\x85.wav", "calibration/a.wav/",
+            "calibration/NUL.wav", "calibration/COM¹.wav", "calibration/CONOUT$.wav",
+            "calibration/folder./a.wav", "calibration/folder /a.wav", "calibration/a?b.wav",
         ):
             with self.subTest(wav=wav):
                 protocol, evidence = synthetic_inputs()
                 protocol["records"][0]["wav"] = evidence["records"]["record-0"]["wav"] = wav
                 with self.assertRaisesRegex(ValueError, "WAV path|invalid wav"):
                     validate(protocol, evidence)
+
+    def test_case_only_windows_aliases_are_duplicate_wavs(self):
+        protocol, evidence = synthetic_inputs()
+        first, second = protocol["records"][:2]
+        second["wav"] = first["wav"].replace("session", "SESSION")
+        evidence["records"][second["id"]]["wav"] = second["wav"]
+        with self.assertRaisesRegex(ValueError, "Duplicate WAV"):
+            validate(protocol, evidence)
 
     def test_forged_provenance(self):
         protocol, evidence = synthetic_inputs()

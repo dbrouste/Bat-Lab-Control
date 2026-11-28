@@ -106,6 +106,29 @@ class AuthorizationEvidenceTests(unittest.TestCase):
 
 
 class SandboxTests(unittest.TestCase):
+    def test_normalization_preserves_git_content_and_refuses_edits(self):
+        from scripts.p4_normalize_source import normalize
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as tmp:
+            root = Path(tmp)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")
+                   and k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+            def git(*args):
+                result = subprocess.run(["git", "-C", str(root), *args], capture_output=True, env=env)
+                if result.returncode:
+                    raise RuntimeError(result.stderr.decode(errors="replace"))
+            git("init", "--quiet")
+            git("config", "core.autocrlf", "false")
+            source = root / "fixture.py"
+            source.write_bytes(b"# fictional source\n")
+            git("add", "fixture.py")
+            git("-c", "user.name=synthetic", "-c", "user.email=synthetic@example.invalid", "commit", "--quiet", "-m", "fixture")
+            source.write_bytes(b"# fictional source\r\n")
+            normalize(root)
+            self.assertEqual(source.read_bytes(), b"# fictional source\n")
+            source.write_bytes(b"# changed source\r\n")
+            with self.assertRaisesRegex(ValueError, "Git object"):
+                normalize(root)
+
     def test_environment_is_allowlisted_and_no_home_config_or_secrets_inherited(self):
         with patch.dict(os.environ, {"AWS_ACCESS_KEY_ID": "secret", "SSH_AUTH_SOCK": "secret",
                                      "OPENAI_API_KEY": "secret", "GH_TOKEN": "secret",
@@ -296,6 +319,7 @@ class CycleTests(unittest.TestCase):
                 test_calls.append(pattern)
                 if len(test_calls) == 1:
                     raise WorkerCommandFailed("controlled fictional test failure")
+                return dict(tests=8, failures=0, errors=0, skipped=0)
         turns = []
         @contextmanager
         def admitted(task):

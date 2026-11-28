@@ -46,7 +46,7 @@ jobs:
               throw 'Dispatched branch moved from reviewed commit'
             }
           }
-          & git -c core.autocrlf=false checkout-index --all --force
+          & python -B scripts/p4_normalize_source.py
           if ($LASTEXITCODE -ne 0) { throw 'Controller source normalization failed' }
           & python -B -m py_compile .\scripts\run-p4-cadence.py .\tests\test_p4_cadence.py
           if ($LASTEXITCODE -ne 0) { throw 'P4 syntax verification failed' }

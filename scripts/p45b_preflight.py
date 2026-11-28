@@ -12,6 +12,9 @@ _RECORD_FIELDS = {
     "session", "wav", "wav_sha256", "annotation_sha256", "coverage",
     "provenance", "partition", "negative_event_ids", "matched_reference_ids",
 }
+_WINDOWS_DEVICES = {"con", "prn", "aux", "nul", "conin$", "conout$"}
+_WINDOWS_DEVICES.update(prefix + number for prefix in ("com", "lpt")
+                        for number in "123456789¹²³")
 
 
 def _require(condition, message):
@@ -50,7 +53,9 @@ def _validate_record(record, label):
         len(parts) >= 2 and parts[0] == "calibration"
         and parts[-1].endswith(".wav")
         and all(part not in {"", ".", ".."} for part in parts)
-        and all(char not in ":\\" and category(char) != "Cc" for char in wav),
+        and all(not part.endswith((" ", "."))
+                and part.split(".", 1)[0].casefold() not in _WINDOWS_DEVICES for part in parts)
+        and all(char not in '<>:"\\|?*' and category(char) != "Cc" for char in wav),
         f"{label} has an invalid WAV path",
     )
 
@@ -109,7 +114,7 @@ def validate(protocol, evidence):
         _require(_is_string(record_id), f"{label} has an invalid ID")
         _add_unique(record_ids, record_id, "record ID")
         _validate_record(record, label)
-        _add_unique(wavs, record["wav"], "WAV")
+        _add_unique(wavs, record["wav"].casefold(), "WAV")
         for event in record["negative_event_ids"]:
             _add_unique(events, event, "negative event ID")
         for reference in record["matched_reference_ids"]:

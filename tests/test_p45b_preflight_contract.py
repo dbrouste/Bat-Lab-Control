@@ -79,12 +79,20 @@ class PreflightAcceptance(unittest.TestCase):
         for value in ("../x.wav", "/calibration/x.wav", "C:/calibration/x.wav",
                       "calibration/../x.wav", "calibration//x.wav", "calibration/./x.wav",
                       "calibration\\x.wav", "validation/x.wav", "calibration/x.wav:ads",
-                      "calibration/x\n.wav"):
+                      "calibration/x\n.wav", "calibration/NUL.wav", "calibration/COM¹.wav",
+                      "calibration/CONOUT$.wav", "calibration/directory./x.wav",
+                      "calibration/directory /x.wav", "calibration/a?b.wav"):
             def mutate(p, e):
                 p["records"][0]["wav"] = value
                 e["records"]["negative-0"]["wav"] = value
             with self.subTest(path=value):
                 self.refused(mutate)
+
+    def test_case_aliases_are_duplicate_wavs_on_windows(self):
+        def mutate(p, e):
+            p["records"][1]["wav"] = p["records"][0]["wav"].upper().replace("CALIBRATION/", "calibration/")
+            e["records"]["negative-1"]["wav"] = p["records"][1]["wav"]
+        self.refused(mutate)
 
     def test_provenance_and_events_must_match_trusted_evidence(self):
         for key, value in (("provenance", "invented"), ("annotation_sha256", "f" * 64),
