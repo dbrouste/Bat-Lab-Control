@@ -38,6 +38,7 @@ concurrency:
 jobs:
   one-cycle:
     name: One bounded Codex development then runner tests
+    if: github.repository == 'dbrouste/Bat-Lab-Control' && github.ref == 'refs/heads/main' && contains(fromJSON('["schedule","workflow_dispatch","repository_dispatch","push"]'), github.event_name) && vars.BATLAB_P4_AUTONOMY_ENABLED == 'true'
     runs-on: [self-hosted, windows, x64, batlab]
     timeout-minutes: 45
     env:
@@ -47,9 +48,10 @@ jobs:
       PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
     steps:
       - name: Trusted private controller, detached Git credentials
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
           fetch-depth: 2
       - name: Controller source-only safety contracts
         shell: powershell

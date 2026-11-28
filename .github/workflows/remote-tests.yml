@@ -23,11 +23,16 @@ concurrency:
 jobs:
   test-on-windows:
     name: Tests sur le PC du laboratoire
+    # Archived while #124 is the sole authorized workstream; prevents historical replay.
+    if: ${{ false }}
     runs-on: [self-hosted, windows, x64, batlab]
     timeout-minutes: 45
     steps:
       - name: Charger les scripts de controle (depot prive)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
 
       - name: Executer les tests sur le clone local
         shell: powershell

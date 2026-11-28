@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from control_queue.development import DevelopmentQueue, cycle_lock
 from ai_quota.runtime import QuotaDeferred
 from ai_quota.engine import Decision
+from test_workflow_security import protected
 from scripts import p4_technical as technical
 from scripts import p4_authorization as authorization
 from scripts.p4_source_worker import safe_environment, SourceWorker, IsolationUnavailable
@@ -270,8 +271,8 @@ class CycleTests(unittest.TestCase):
         queue.update(technical.PREFLIGHT["id"], "WAITING_FOR_RUNNER",
                      evidence={"pr": 9, "commit": "tested", "base": "base"})
         self.api.request.side_effect = [dict(head={"sha": "tested"}, state="open"),
-            {"check_runs": [dict(name="controller-safety", app={"slug": "github-actions"},
-                                 status="completed", conclusion="success")]},
+            {"check_runs": [dict(name=n, app={"slug": "github-actions"},
+                                 status="completed", conclusion="success") for n in technical.REQUIRED_CHECKS]},
             {"commit": {"sha": "base"}}]
         with patch.dict(os.environ, GH_P4_POLICY_READ_TOKEN=""), \
              patch.object(technical, "approval", return_value=True):
@@ -358,11 +359,10 @@ class CycleTests(unittest.TestCase):
             self.ready_now()
             self.api.request.side_effect = [
                 dict(head={"sha": "tested"}, state="open"),
-                {"check_runs": [dict(name="controller-safety", app={"slug": "github-actions"},
-                                     status="completed", conclusion="success")]},
+                {"check_runs": [dict(name=n, app={"slug": "github-actions"},
+                                     status="completed", conclusion="success") for n in technical.REQUIRED_CHECKS]},
                 {"commit": {"sha": "base"}},
-                dict(required_status_checks=dict(strict=True, contexts=["controller-safety"]),
-                     enforce_admins={"enabled": True}),
+                protected(),
                 dict(merged=True, sha="merged")]
             technical.run_cycle(self.api)
             self.assertEqual(self.row()["state"], "COMPLETED")

@@ -1,0 +1,36 @@
+name: P4 dedicated policy credential probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_sha:
+        description: Exact independently reviewed source commit
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  policy-probe:
+    if: github.actor == 'dbrouste' && github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - name: Verify exact source before reading dedicated credential
+        shell: pwsh
+        env:
+          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+        run: |
+          if ($env:REVIEWED_SHA -notmatch '^[0-9a-f]{40}$' -or $env:REVIEWED_SHA -ne $env:GITHUB_SHA) { throw 'Reviewed SHA mismatch' }
+      - name: Read protected policy without printing token
+        env:
+          GH_P4_POLICY_READ_TOKEN: ${{ secrets.GH_P4_POLICY_READ_TOKEN }}
+        run: python -B scripts/p4_policy.py

@@ -42,6 +42,37 @@ These are simulations, not evidence of deployed autonomous Actions cycles.
 
 ## Deployment prerequisites and remaining scope
 
+### 2026-11-28 public-repository security rollout (in progress)
+
+The repository is now public. CLI verified Administration access and installed
+strict main protection: PRs, stale-review dismissal, linear history, resolved
+conversations, GitHub Actions app-bound controller-safety and workflow-security,
+administrator enforcement, no force pushes or deletion. Review count is zero:
+independent exact-commit technical review remains a separate controller gate;
+the owner cannot supply an independent GitHub approval of their own PR.
+
+Actions were suspended before editing unsafe workflows. All external contributors
+now require approval; the default workflow token is read-only and cannot approve
+PRs. All PR workflows migrate to hosted Windows; historical cohort metadata
+collection was removed from PR CI. All other historical runner workflows are
+dormant while #124 is the single active workstream. Actions and cadence must not
+be enabled until the new commit and workflow revisions are verified. Actions use
+immutable SHA pins and no persisted checkout credentials.
+
+Controller Git history audit: 2,124 reachable objects, 561 blobs, zero matches
+for GitHub/OpenAI/AWS/Slack credentials, private keys, credential URLs and high
+entropy credential assignments. This bounded pattern audit is not proof of
+absence of every credential format. It did not access the scientific corpus.
+Real quota read at 07:54:43 UTC: short 93%, weekly 73% remaining, validated on
+the first RPC attempt; reserve remains 20%. No model session was started.
+Persistent preflight task remains WAITING_FOR_QUOTA, stage=test, attempts=3;
+its hardened patch still has no independent worker approval. Do not fabricate
+completion or repeat P4.5a to recover missing evidence.
+
+The bullets below preserve the earlier deployment diagnosis; the private-plan
+and missing-secret findings are superseded. The dedicated policy credential is
+present by name; its actual Administration read probe remains to run.
+
 - GitHub currently refuses branch protection for this private repository:
   `403 Upgrade to GitHub Pro or make this repository public to enable this feature.`
   Preserve repository privacy. Do not merge automatically without a strict,

@@ -12,6 +12,7 @@ from ai_quota.runtime import admission, QuotaDeferred, state_directory
 from control_queue.development import DevelopmentQueue, cycle_lock
 from scripts.p4_authorization import authorize, verified_approval
 from scripts.p4_source_worker import SourceWorker, IsolationUnavailable, WorkerCommandFailed
+from scripts.p4_policy import REQUIRED_CHECKS, validate_protection
 
 
 class DeploymentBlocked(ValueError):
@@ -142,9 +143,9 @@ def finish_publication(api, queue, task, evidence):
         raise ValueError("technical PR closed without merge")
     checks = api.request("GET", "/commits/" + evidence["commit"] + "/check-runs?per_page=100")
     runs = checks.get("check_runs", [])
-    required = [r for r in runs if r.get("name") == "controller-safety"
+    required = [r for r in runs if r.get("name") in REQUIRED_CHECKS
                 and r.get("app", {}).get("slug") == "github-actions"]
-    if not required or any(r.get("status") != "completed" for r in runs):
+    if {r.get("name") for r in required} != REQUIRED_CHECKS or any(r.get("status") != "completed" for r in runs):
         queue.update(task["id"], "WAITING_FOR_RUNNER", retry_at=time.time() + 600)
         return
     if any(r.get("conclusion") not in ("success", "skipped", "neutral") for r in runs) or any(r.get("conclusion") != "success" for r in required):
@@ -158,12 +159,10 @@ def finish_publication(api, queue, task, evidence):
     if not policy_token:
         raise DeploymentBlocked("missing GH_P4_POLICY_READ_TOKEN with Administration read permission")
     protection = api.request("GET", "/branches/main/protection", token=policy_token)
-    required_status = protection.get("required_status_checks") or {}
-    contexts = set(required_status.get("contexts", []))
-    contexts.update(c.get("context") for c in required_status.get("checks", []))
-    if (required_status.get("strict") is not True or "controller-safety" not in contexts
-            or (protection.get("enforce_admins") or {}).get("enabled") is not True):
-        raise DeploymentBlocked("strict protected main with controller-safety and administrator enforcement required")
+    try:
+        validate_protection(protection)
+    except ValueError as exc:
+        raise DeploymentBlocked(str(exc)) from None
     if not approval(api, "technical_merge", independent_review=True, tests_verified=True):
         raise ValueError("technical merge authorization revoked")
     result = api.request("PUT", "/pulls/" + str(evidence["pr"]) + "/merge",

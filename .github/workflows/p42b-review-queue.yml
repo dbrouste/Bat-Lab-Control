@@ -15,12 +15,15 @@ concurrency:
 
 jobs:
   review:
+    # Archived while #124 is the sole authorized workstream; prevents historical replay.
+    if: ${{ false }}
     runs-on: [self-hosted, windows, x64, batlab]
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
           fetch-depth: 2
       - name: Audit prior risk and create separate calibration review shortlist
         shell: powershell

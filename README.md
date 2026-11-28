@@ -1,7 +1,17 @@
 # Bat-Lab-Control — runner Windows
 
-Depot de pilotage **prive**. Ne pas rattacher le runner personnel au depot public
-`dbrouste/Bat-Chirp-Laboratory`.
+Depot de pilotage **public** depuis le 28/11/2026. Tous les tests de pull requests
+utilisent des runners GitHub-hosted sans secret ni chemin du laboratoire. Les
+contributeurs externes exigent une approbation manuelle avant execution Actions.
+Les instructions historiques ci-dessous decrivent l'installation initiale privee.
+
+Le seul workflow personnel encore activable est `p4-ten-minute-loop.yml` : il
+exige `main`, un evenement de confiance et `BATLAB_P4_AUTONOMY_ENABLED=true`.
+Les anciens circuits sont archives avec `if: false` pendant le chantier #124.
+`main` exige une PR a jour et les controles `controller-safety` et
+`workflow-security` lies a GitHub Actions, y compris pour les administrateurs.
+Ne jamais approuver une PR externe qui ajoute une execution sur runner personnel.
+Ne pas rattacher ce runner a d'autres depots publics.
 
 ## 1. Creer le depot de controle
 
