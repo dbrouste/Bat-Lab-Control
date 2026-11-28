@@ -54,7 +54,7 @@ def _validate_record(record, label):
         and parts[-1].endswith(".wav")
         and all(part not in {"", ".", ".."} for part in parts)
         and all(not part.endswith((" ", "."))
-                and part.split(".", 1)[0].casefold() not in _WINDOWS_DEVICES for part in parts)
+                and part.split(".", 1)[0].rstrip(" ").casefold() not in _WINDOWS_DEVICES for part in parts)
         and all(char not in '<>:"\\|?*' and category(char) != "Cc" for char in wav),
         f"{label} has an invalid WAV path",
     )

@@ -52,6 +52,7 @@ class PreflightTests(unittest.TestCase):
             "calibration/C:a.wav", "calibration/a\\b.wav", "calibration/a\x00.wav",
             "calibration/a\x85.wav", "calibration/a.wav/",
             "calibration/NUL.wav", "calibration/COM¹.wav", "calibration/CONOUT$.wav",
+            "calibration/NUL .wav", "calibration/COM1 .wav", "calibration/LPT¹ .wav",
             "calibration/folder./a.wav", "calibration/folder /a.wav", "calibration/a?b.wav",
         ):
             with self.subTest(wav=wav):
