@@ -2,8 +2,9 @@ name: Bat Lab - P4 autonomous 10-minute development cycle
 
 on:
   schedule:
-    # GitHub cron UTC: every 10 minutes, actual start may be delayed.
-    - cron: '*/10 * * * *'
+    # Re-register under a write-authorized actor; avoid minute-zero congestion.
+    # UTC, every 10 minutes. GitHub can still delay scheduled starts.
+    - cron: '3-59/10 * * * *'
   workflow_dispatch:
   repository_dispatch:
     types: [p4-continue-safe]
