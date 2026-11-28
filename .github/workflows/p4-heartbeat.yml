@@ -1,0 +1,29 @@
+name: Bat Lab - deterministic dispatch heartbeat
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+# This clock never supervises a model or science process. All actual cycles
+# retain batlab-autonomous-maintenance plus the shared kernel lock.
+concurrency:
+  group: batlab-p4-dispatch-heartbeat
+  cancel-in-progress: false
+
+jobs:
+  clock:
+    if: github.repository == 'dbrouste/Bat-Lab-Control' && github.ref == 'refs/heads/main' && vars.BATLAB_P4_AUTONOMY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Six bounded ten-minute ticks, then renew the clock
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B scripts/p4_dispatch_heartbeat.py
