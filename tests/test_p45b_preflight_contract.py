@@ -80,7 +80,8 @@ class PreflightAcceptance(unittest.TestCase):
                       "calibration/../x.wav", "calibration//x.wav", "calibration/./x.wav",
                       "calibration\\x.wav", "validation/x.wav", "calibration/x.wav:ads",
                       "calibration/x\n.wav", "calibration/NUL.wav", "calibration/COM¹.wav",
-                      "calibration/CONOUT$.wav", "calibration/directory./x.wav",
+                      "calibration/CONOUT$.wav", "calibration/NUL .wav", "calibration/COM1 .wav",
+                      "calibration/CON .suffix.wav", "calibration/LPT¹ .wav", "calibration/directory./x.wav",
                       "calibration/directory /x.wav", "calibration/a?b.wav"):
             def mutate(p, e):
                 p["records"][0]["wav"] = value
