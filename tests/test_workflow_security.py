@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts.audit_workflows import audit_document
+from scripts.audit_workflows import audit_document, RUNNER_GUARD
 from scripts.p4_policy import validate_protection
 
 
@@ -25,6 +25,16 @@ class WorkflowSecurityTests(unittest.TestCase):
         doc['jobs']['test']['runs-on'] = 'windows-latest'
         self.assertEqual(audit_document(doc), [])
         doc['jobs']['test']['env'] = {'TOKEN': '${{ secrets.PERSONAL_TOKEN }}'}
+        self.assertTrue(audit_document(doc))
+        del doc['jobs']['test']['env']
+        doc['env'] = {'LAB': '${{ vars.BATLAB_REPO_PATH }}'}
+        self.assertTrue(audit_document(doc))
+
+    def test_boolean_bypass_of_main_guard_rejected(self):
+        doc = {'on': {'workflow_dispatch': {}}, 'permissions': {'contents': 'read'}, 'jobs': {
+            'test': {'if': RUNNER_GUARD, 'runs-on': ['self-hosted'], 'steps': []}}}
+        self.assertEqual(audit_document(doc), [])
+        doc['jobs']['test']['if'] += ' || true'
         self.assertTrue(audit_document(doc))
 
     def test_mutable_action_credentials_and_shell_injection_rejected(self):

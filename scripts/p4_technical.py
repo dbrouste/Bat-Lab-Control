@@ -127,8 +127,9 @@ def publish(api, repo, task, base, evidence):
         raise ValueError("published PR identity drift")
     # Explicit dispatch is supported with GITHUB_TOKEN and avoids PR-event
     # suppression/approval. The workflow pins and verifies this exact commit.
-    api.request("POST", "/actions/workflows/p4-cadence-contracts.yml/dispatches",
-                dict(ref=branch, inputs={"reviewed_sha": head}))
+    for workflow in ("p4-cadence-contracts.yml", "workflow-security.yml"):
+        api.request("POST", "/actions/workflows/" + workflow + "/dispatches",
+                    dict(ref=branch, inputs={"reviewed_sha": head}))
     return dict(commit=head, pr=pr["number"], pr_url=pr["html_url"], base=base, ci_dispatched=True)
 
 

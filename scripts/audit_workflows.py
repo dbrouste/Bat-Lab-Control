@@ -6,6 +6,7 @@ import sys
 import yaml
 
 MAIN_GUARD = "github.repository == 'dbrouste/Bat-Lab-Control' && github.ref == 'refs/heads/main'"
+RUNNER_GUARD = MAIN_GUARD + " && contains(fromJSON('[\"schedule\",\"workflow_dispatch\",\"repository_dispatch\",\"push\"]'), github.event_name) && vars.BATLAB_P4_AUTONOMY_ENABLED == 'true'"
 
 
 def audit_document(document):
@@ -28,7 +29,7 @@ def audit_document(document):
                 errors.append(job_id + ': unknown execution surface')
             if not dormant:
                 guard = job.get('if', '')
-                if MAIN_GUARD not in guard or "vars.BATLAB_P4_AUTONOMY_ENABLED == 'true'" not in guard:
+                if guard != RUNNER_GUARD:
                     errors.append(job_id + ': active personal runner requires main and activation gates')
                 if not set(events) <= {'schedule', 'workflow_dispatch', 'repository_dispatch', 'push'}:
                     errors.append(job_id + ': untrusted runner trigger')
@@ -37,7 +38,8 @@ def audit_document(document):
                 errors.append(job_id + ': all PR code must use GitHub-hosted runners')
             if permissions != {'contents': 'read'} or job.get('permissions', permissions) != {'contents': 'read'}:
                 errors.append(job_id + ': PR token must be read-only')
-            if 'secrets.' in str(job) or 'vars.BATLAB_' in str(job):
+            inherited = str(document.get('env', {})) + str(document.get('defaults', {})) + str(job)
+            if 'secrets.' in inherited or 'vars.BATLAB_' in inherited:
                 errors.append(job_id + ': PR code cannot inherit lab secrets or paths')
         for step in job.get('steps', []):
             action = step.get('uses')
