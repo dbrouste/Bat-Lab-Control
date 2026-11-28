@@ -3,6 +3,49 @@
 Scope: #124 / PR #125, starting at 55a7d970. Technical work only until the
 preflight, isolation, independent review and Windows runner are verified.
 
+## Current rollout — 28 November 2026
+
+The source is now independently approved through commit
+`391dc3e5e41662af67a644b743e8a4a75133d7e5`. The production review receipt binds
+the exact controller and scientific source bytes. It does not certify future
+scientific results. The old production entrypoint is retired unconditionally;
+only the one-shot P4.5b supervisor is reachable from the science lane.
+
+- 69 workflow definitions audited; all PR tests are GitHub-hosted. Historical
+  personal-runner workflows remain disabled/dormant; cadence activation is false.
+- Main protection is strict and enforced for administrators; required app-bound
+  checks are controller-safety and workflow-security. No force pushes, deletion
+  or PR bypass. External-contributor approval is required for every contribution.
+- Dedicated policy credential probe succeeded in run `46123759333`, with no
+  credential value printed. An earlier intentionally refused SHA mismatch run
+  `46123722785` never reached the credential step.
+- Native writer/read-only canaries, sealed scientific imports, production-library
+  imports, actual frozen V4 detection/tracking on a fictional chirp, acoustic
+  features, figure rendering, and transfer of five fictional files all passed.
+  These checks granted zero corpus permissions and copied no credentials.
+- Calibration-only metadata projection authenticated the pinned prior artifacts:
+  192 selected recordings, 184 exhaustive negatives, 653 negative events, 153
+  matched references in eight positive recordings; 89 negatives have no events.
+  No WAV or annotation has been opened during this rollout yet.
+- The actual source-only P4 suites passed in the production venv: 494 tests at
+  the previous revision, followed by the new eight-test review-identity/runtime
+  suite. Quota/queue contracts passed 84 tests. Final hosted CI remains mandatory.
+- Hosted CI failures were corrected without skipping checks: short/long Windows
+  temporary-path aliases; C: versus D: relative paths; invalid job-level runner
+  context. Native failures were corrected without granting root/dataset access:
+  ancestry-stat/Git dependence, plotting dependency absence, host output writes.
+  NumPy 2.5.5, SciPy 1.18.1 and SoundFile 0.14.0 remain identical to the reference;
+  only plotting dependencies were installed into the runner venv.
+
+Next: final exact-head CI/review, protected merge, activate ten-minute cadence,
+one controlled technical cycle, inspect persistent task and quota receipts,
+then close #123 only after guard verification and admit the calibration-only
+diagnostic once. A started scientific receipt prohibits partial replay. No
+P4.5a replay, P3, validation data, threshold tuning, variants, or P4.5c/d.
+
+Earlier sections below retain historical evidence; superseded prerequisites
+and unchecked historical ledger items are not the current deployment status.
+
 - [x] Inspect actual PR, #123, #124 and known Windows run 46103194288.
 - [x] Preserve existing checkout (fetch fails with a missing Git object).
 - [x] Clean copy of the PR branch; deterministic Graphify extraction, no LLM.
