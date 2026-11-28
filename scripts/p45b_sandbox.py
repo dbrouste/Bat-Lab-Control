@@ -71,7 +71,7 @@ class ScientificWorker(SourceWorker):
 sys.path.insert(0,sys.argv[1])
 from scripts.p45b_io import load_runtime
 from pathlib import Path
-load_runtime(Path(sys.argv[2]),Path(sys.argv[3]),source_index=Path(sys.argv[4]),expected=sys.argv[5])
+detector,bench=load_runtime(Path(sys.argv[2]),Path(sys.argv[3]),source_index=Path(sys.argv[4]),expected=sys.argv[5])
 import numpy,scipy,soundfile,json,importlib.metadata,tempfile,os
 cache=tempfile.mkdtemp(prefix='p45b-matplotlib-')
 os.environ['MPLCONFIGDIR']=cache
@@ -79,10 +79,23 @@ import matplotlib
 expected=json.loads(sys.argv[7])
 if expected and {n:importlib.metadata.version(n) for n in ('numpy','scipy','soundfile')}!=expected:
     raise ValueError('scientific library environment differs from reference')
+sr=384000
+rng=numpy.random.default_rng(45002)
+y=rng.normal(0,1e-4,int(sr*.2))
+length=int(sr*.008)
+t=numpy.arange(length)/sr
+signal=.6*numpy.hanning(length)*numpy.sin(2*numpy.pi*(100000*t+(50000-100000)*t*t/(2*.008)))
+y[int(sr*.08):int(sr*.08)+length]+=signal
+candidates=detector.detect_candidates_snr_blobs(y,sr,slope_filter_mode='adaptive_v4')
+if not candidates:raise ValueError('frozen runtime failed fictional chirp acceptance')
+from scripts.p45b_diagnostic import extract_record
+source=dict(record=dict(record_id='fictional-bootstrap',coverage='exhaustive_no_chirp',session_id='fictional',duration_s=len(y)/sr),expected_events=len(candidates),pairs=[])
+events=extract_record(y,sr,source,detector,bench,[])
+if not any(e['pipeline_stage']=='final_track' for e in events):raise ValueError('frozen tracker failed fictional chirp acceptance')
 matplotlib.use('Agg')
 from matplotlib import pyplot as plt
 fig,ax=plt.subplots();ax.plot([0,1],[0,1]);fig.savefig(Path(cache)/'fictional-bootstrap.svg');plt.close(fig)
-print('P45B_RUNTIME_BOOTSTRAP: PASS; source and dependencies only')
+print('P45B_RUNTIME_BOOTSTRAP: PASS; source, dependencies, fictional chirp and figure only')
 """
         return self.command([sys.executable,'-I','-X','utf8','-B','-c',program,str(self.repo),str(processing),
             str(geometry),str(source_index),index_sha,str(self.temp/'fictional-bootstrap.svg'),json.dumps(expected_packages or {})],timeout=120)
