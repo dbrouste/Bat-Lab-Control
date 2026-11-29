@@ -41,22 +41,448 @@ WORKFLOW = "tests.yml"
 HOST_INVENTORY = r"""
 $ErrorActionPreference = 'Stop'
 $items = @(Get-CimInstance Win32_Process)
-$own = @{}
-$cursor = [int]$PID
-while ($cursor -and !$own.ContainsKey($cursor)) {
-    $own[$cursor] = $true
-    $parent = @($items | Where-Object ProcessId -eq $cursor)
-    if ($parent.Count -ne 1) { break }
-    $cursor = [int]$parent[0].ParentProcessId
+$programFiles = [Environment]::GetFolderPath('ProgramFiles')
+$userProfile = [Environment]::GetFolderPath('UserProfile')
+# Match the package full name, including the OpenAI publisher ID.
+$packagePath = '\A\\WindowsApps\\OpenAI\.Codex_(?:[0-9]+\.){3}[0-9]+_(?:x86|x64|arm|arm64|neutral)__2p2nqsd0c76g0' +
+    '(?:\\[A-Za-z0-9_.@-]*[A-Za-z0-9_-])*\\'
+$profileCli = '\A(?:' +
+    '\\\.codex\\packages\\app-server-daemon\\releases\\(?:[0-9]+\.){2}[0-9]+-x86_64-pc-windows-msvc\\bin|' +
+    '\\\.vscode\\extensions\\openai\.chatgpt-(?:[0-9]+\.){2}[0-9]+-win32-x64\\bin\\windows-x86_64)\\codex\.exe\z'
+$installationOptions = [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant'
+$serviceCommand = '\A(?:"(?<path>[^"]+)"|(?<path>[^"\s]+))(?:[ \t]|\z)'
+$sandboxServiceBinary = 'codex-windows-sandbox-service.exe'
+$packageHelpers = [Collections.Generic.HashSet[string]]::new(
+    [string[]]@('codex-code-mode-host.exe', 'codex-computer-use-swift.exe', $sandboxServiceBinary),
+    [StringComparer]::OrdinalIgnoreCase)
+
+function Test-ServerCommand($command, $path) {
+    try {
+        if (!('BatLabInventoryCommandLine' -as [type])) {
+            Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class BatLabInventoryCommandLine {
+    [DllImport("shell32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    private static extern IntPtr CommandLineToArgvW(string command, out int count);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr value);
+    public static string[] Parse(string command) {
+        if (String.IsNullOrEmpty(command) || command.Length > 32767) throw new ArgumentException();
+        // Rust uses modern CRT quoting, not Shell32's doubled-quote rules:
+        // https://github.com/rust-lang/rust/blob/main/library/std/src/sys/args/windows.rs
+        // Reject the ambiguous syntax rather than infer a server from its contents.
+        for (int i=0; i+1<command.Length; i++) {
+            if (command[i] != '"' || command[i+1] != '"') continue;
+            int slashes=0;
+            for (int j=i-1; j>=0 && command[j]=='\\'; j--) slashes++;
+            if (slashes % 2 == 0) throw new ArgumentException();
+        }
+        // Restrict argv[0] to a single conventional token. Shell32 may split
+        // a suffix after its closing quote differently from the modern CRT.
+        if (command[0] == '"') {
+            int end = command.IndexOf('"', 1);
+            if (end <= 1 || end+1 >= command.Length ||
+                (command[end+1] != ' ' && command[end+1] != '\t')) throw new ArgumentException();
+        } else {
+            int end = command.IndexOfAny(new char[] {' ', '\t'});
+            if (end <= 0 || command.Substring(0, end).IndexOf('"') >= 0) throw new ArgumentException();
+        }
+        int count;
+        IntPtr pointer = CommandLineToArgvW(command, out count);
+        if (pointer == IntPtr.Zero) throw new InvalidOperationException();
+        try {
+            if (count < 2 || count > 128) throw new ArgumentException();
+            string[] args = new string[count];
+            for (int i=0; i<count; i++) args[i] = Marshal.PtrToStringUni(Marshal.ReadIntPtr(pointer, i*IntPtr.Size));
+            return args;
+        } finally { LocalFree(pointer); }
+    }
 }
-foreach ($item in $items) {
-    if ($own.ContainsKey([int]$item.ProcessId)) { continue }
-    if ($item.Name -ieq 'Runner.Worker.exe') { Write-Output 'BUSY'; exit }
-    if ($item.Name -imatch '^codex(?:[-_].*)?(?:\.exe)?$') {
-        if (!$item.CommandLine -or $item.CommandLine -notmatch '\s(?:app-server|exec-server)(?:\s|$)') {
-            Write-Output 'BUSY'; exit
+"@
+        }
+        $arguments = [BatLabInventoryCommandLine]::Parse($command)
+        $executable = $arguments[0]
+        # Accept the DOS spelling of the same Win32 long drive path, never
+        # UNC/device aliases or traversal to a different executable.
+        if ($executable.StartsWith('\\?\', [StringComparison]::Ordinal) -and
+            $executable.Substring(4) -cmatch '\A[A-Za-z]:\\') {
+            $executable = $executable.Substring(4)
+        }
+        if (![string]::Equals($executable, $path, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+        $index = 1
+        while ($index -lt $arguments.Length) {
+            $argument = $arguments[$index]
+            if ([string]::Equals($argument, '-c', [StringComparison]::Ordinal) -or
+                [string]::Equals($argument, '--config', [StringComparison]::Ordinal)) {
+                if ($index + 1 -ge $arguments.Length -or [string]::IsNullOrEmpty($arguments[$index + 1])) { return $false }
+                $index += 2
+                continue
+            }
+            if ($argument.StartsWith('--config=', [StringComparison]::Ordinal)) {
+                if ($argument.Length -le 9) { return $false }
+                $index++
+                continue
+            }
+            return ([string]::Equals($argument, 'app-server', [StringComparison]::Ordinal) -or
+                [string]::Equals($argument, 'exec-server', [StringComparison]::Ordinal))
+        }
+        return $false
+    } catch { return $false }
+}
+
+function Test-ProcessId($value) {
+    ($value -is [uint32] -or $value -is [int] -or $value -is [long]) -and
+        $value -ge 0 -and $value -le [uint32]::MaxValue
+}
+
+function Test-InstallationPath($path, $root, $pattern) {
+    if (!$root -or !$path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    $suffix = $path.Substring($root.Length)
+    return ($suffix -cnotmatch '[^\x20-\x7e]' -and [regex]::IsMatch($suffix, $pattern, $installationOptions))
+}
+
+$script:inventoryPathAccess = $null
+function Get-InventoryPathAccess {
+    if ($null -eq $script:inventoryPathAccess) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+namespace FtD01 {
+    public sealed class InventoryPathAccess {
+        private const uint ReadDataAndAttributes = 0x81;
+        private const uint ShareRead = 1;
+        private const uint OpenExisting = 3;
+        private const uint BackupSemantics = 0x02000000;
+        private const uint OpenReparsePoint = 0x00200000;
+        private const uint VolumeNameNt = 2;
+        private const int FileIdInfo = 18;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FileTime {
+            public uint Low, High;
+
+            public DateTime ToUtc() {
+                return DateTime.FromFileTimeUtc(((long)High << 32) | Low);
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FileInfo {
+            public uint Attributes;
+            public FileTime Creation, Access, Write;
+            public uint VolumeSerial, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FileId {
+            public ulong VolumeSerial, Low, High;
+        }
+
+        public sealed class PathInfo {
+            public string FinalPath, NtPath, Identity;
+            public uint Attributes;
+            public DateTime CreationTimeUtc, LastWriteTimeUtc;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern SafeFileHandle CreateFileW(string path, uint access, uint share,
+            IntPtr security, uint creation, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path,
+            uint capacity, uint flags);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInfo info);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int kind,
+            out FileId id, uint size);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern uint K32GetMappedFileNameW(SafeProcessHandle process, IntPtr address,
+            StringBuilder path, uint capacity);
+
+        public SafeFileHandle Open(string path, bool directory) {
+            // Read data/list directory so sharing checks apply. Exclude write and delete access
+            // while the handle is held, and open the component itself if it is a reparse point.
+            uint flags = OpenReparsePoint | (directory ? BackupSemantics : 0);
+            SafeFileHandle handle = CreateFileW(path, ReadDataAndAttributes, ShareRead, IntPtr.Zero,
+                OpenExisting, flags, IntPtr.Zero);
+            if (handle.IsInvalid) {
+                int error = Marshal.GetLastWin32Error();
+                handle.Dispose();
+                throw new Win32Exception(error);
+            }
+            return handle;
+        }
+
+        private static string GetFinalPath(SafeFileHandle handle, uint flags) {
+            var path = new StringBuilder(32768);
+            uint length = GetFinalPathNameByHandleW(handle, path, (uint)path.Capacity, flags);
+            if (length == 0 || length >= path.Capacity) {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            return path.ToString();
+        }
+
+        public PathInfo Inspect(SafeFileHandle handle, bool directory) {
+            FileInfo info;
+            FileId id;
+            if (!GetFileInformationByHandle(handle, out info) ||
+                !GetFileInformationByHandleEx(handle, FileIdInfo, out id, (uint)Marshal.SizeOf(typeof(FileId)))) {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            string finalPath = GetFinalPath(handle, 0);
+            if (!finalPath.StartsWith(@"\\?\", StringComparison.Ordinal) ||
+                id.VolumeSerial == 0 || (id.Low == 0 && id.High == 0)) {
+                throw new InvalidOperationException("Unavailable file identity");
+            }
+            return new PathInfo {
+                FinalPath = finalPath.Substring(4),
+                NtPath = directory ? null : GetFinalPath(handle, VolumeNameNt),
+                Identity = String.Format("{0:X16}:{1:X16}{2:X16}", id.VolumeSerial, id.High, id.Low),
+                Attributes = info.Attributes,
+                CreationTimeUtc = info.Creation.ToUtc(),
+                LastWriteTimeUtc = info.Write.ToUtc()
+            };
+        }
+
+        public string MappedImagePath(SafeProcessHandle process, IntPtr address) {
+            var path = new StringBuilder(32768);
+            uint length = K32GetMappedFileNameW(process, address, path, (uint)path.Capacity);
+            if (length == 0 || length >= path.Capacity) {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            return path.ToString();
         }
     }
+}
+"@ -ErrorAction Stop
+        $script:inventoryPathAccess = New-Object -TypeName FtD01.InventoryPathAccess -ErrorAction Stop
+    }
+    return $script:inventoryPathAccess
+}
+
+function Test-InventoryPath($info, $path, $directory) {
+    return ($null -ne $info -and $info.Identity -is [string] -and $info.Identity.Length -gt 0 -and
+        $null -ne $info.Attributes -and !($info.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+        [bool]($info.Attributes -band [IO.FileAttributes]::Directory) -eq $directory -and
+        [string]::Equals($info.FinalPath, $path, [StringComparison]::OrdinalIgnoreCase))
+}
+
+function Test-PinnedPath($native, $expected, $directory) {
+    $path = $expected.FinalPath
+    $lookup = $native.Open($path, $directory)
+    if ($null -eq $lookup) { return $false }
+    try {
+        $info = $native.Inspect($lookup, $directory)
+        return ((Test-InventoryPath $info $path $directory) -and
+            [string]::Equals($info.Identity, $expected.Identity, [StringComparison]::Ordinal) -and
+            ($directory -or ([string]::Equals($info.NtPath, $expected.NtPath, [StringComparison]::Ordinal) -and
+                $info.CreationTimeUtc -eq $expected.CreationTimeUtc -and
+                $info.LastWriteTimeUtc -eq $expected.LastWriteTimeUtc)))
+    } finally {
+        $lookup.Dispose()
+    }
+}
+
+function Test-OpenAIPublisher($path) {
+    try {
+        $signatures = @(Get-AuthenticodeSignature -LiteralPath $path -ErrorAction Stop)
+        if ($signatures.Count -ne 1 -or
+            $signatures[0].Status -ne [System.Management.Automation.SignatureStatus]::Valid -or
+            $null -eq $signatures[0].SignerCertificate) { return $false }
+        $subject = $signatures[0].SignerCertificate.SubjectName.Decode(
+            [System.Security.Cryptography.X509Certificates.X500DistinguishedNameFlags]::UseCommas)
+    } catch {
+        return $false
+    }
+
+    # Read whole X.500 attributes so quoted values cannot impersonate CN or O fields.
+    $fields = [regex]::Matches($subject, '\G(?:\A|, | \+ )(?<key>[^=,+"\s]+)=(?<value>"(?:[^"]|"")*"|[^",+]*)(?=,| \+ |\z)')
+    if ($fields.Count -eq 0) { return $false }
+    $last = $fields[$fields.Count - 1]
+    if ($last.Index + $last.Length -ne $subject.Length) { return $false }
+
+    $publisher = @{}
+    foreach ($field in $fields) {
+        $key = $field.Groups['key'].Value
+        if ($key -cnotin 'CN', 'O') { continue }
+        if ($publisher.ContainsKey($key) -or ![string]::Equals(
+            $field.Groups['value'].Value, '"OpenAI OpCo, LLC"', [StringComparison]::Ordinal)) {
+            return $false
+        }
+        $publisher[$key] = $true
+    }
+    return $publisher.Count -eq 2
+}
+
+function Test-ProfileServer($item) {
+    $creation = $item.CreationDate
+    if ($creation -isnot [datetime] -or $creation -eq [datetime]::MinValue -or
+        $creation -eq [datetime]::MaxValue) { return $false }
+
+    $locked = [Collections.Generic.List[object]]::new()
+    $directories = [Collections.Generic.List[object]]::new()
+    try {
+        $path = [IO.Path]::GetFullPath($item.ExecutablePath)
+        if (![string]::Equals($path, $item.ExecutablePath, [StringComparison]::OrdinalIgnoreCase)) {
+            return $false
+        }
+        $processes = @(Get-Process -Id $item.ProcessId -ErrorAction Stop)
+        if ($processes.Count -ne 1) { return $false }
+        $running = $processes[0]
+        $exited = $running.HasExited
+        if (!(Test-ProcessId $running.Id) -or $running.Id -ne $item.ProcessId -or
+            $exited -isnot [bool] -or $exited) { return $false }
+        $start = $running.StartTime
+        if ($start -isnot [datetime] -or $start -eq [datetime]::MinValue -or
+            $start -eq [datetime]::MaxValue) { return $false }
+
+        $start = $start.ToUniversalTime()
+        $cimTicks = $creation.ToUniversalTime().Ticks
+        # CIM records microseconds while Process.StartTime can retain 100 ns ticks.
+        if (($start.Ticks - ($start.Ticks % 10)) -ne ($cimTicks - ($cimTicks % 10))) {
+            return $false
+        }
+        $module = $running.MainModule
+        if ($module.FileName -isnot [string] -or
+            ![string]::Equals($path, $module.FileName, [StringComparison]::OrdinalIgnoreCase)) {
+            return $false
+        }
+
+        $root = [IO.Path]::GetPathRoot($path)
+        if ($root -cnotmatch '\A[A-Za-z]:\\\z') { return $false }
+        $native = Get-InventoryPathAccess
+        $components = $path.Substring($root.Length).Split([char]'\')
+        $target = $root
+        # Keep a read-only share on each component from the volume root down.
+        # The locks keep the ancestor identities stable through Authenticode's pathname lookup.
+        for ($i = 0; $i -le $components.Length; $i++) {
+            if ($i -gt 0) { $target = [IO.Path]::Combine($target, $components[$i - 1]) }
+            $directory = $i -lt $components.Length
+            $handle = $native.Open($target, $directory)
+            if ($null -eq $handle) { return $false }
+            $locked.Add($handle)
+            $image = $native.Inspect($handle, $directory)
+            if (!(Test-InventoryPath $image $target $directory)) { return $false }
+            if ($directory) { $directories.Add($image) }
+        }
+
+        $processHandle = $running.SafeHandle
+        if ($null -eq $processHandle -or [IntPtr]$module.BaseAddress -eq [IntPtr]::Zero -or
+            [string]::IsNullOrEmpty($image.NtPath) -or
+            ![string]::Equals($native.MappedImagePath($processHandle, $module.BaseAddress),
+                $image.NtPath, [StringComparison]::Ordinal)) {
+            return $false
+        }
+        foreach ($stamp in @($image.CreationTimeUtc, $image.LastWriteTimeUtc)) {
+            if ($stamp -isnot [datetime] -or $stamp -le [datetime]::FromFileTimeUtc(0) -or
+                $stamp -gt $start) { return $false }
+        }
+
+        # Authenticode opens the canonical pathname while every directory and the image
+        # are pinned. Verify that a pathname lookup reaches the same file on both sides.
+        if (!(Test-PinnedPath $native $image $false) -or !(Test-OpenAIPublisher $image.FinalPath) -or
+            !(Test-PinnedPath $native $image $false)) { return $false }
+        foreach ($directory in $directories) {
+            if (!(Test-PinnedPath $native $directory $true)) { return $false }
+        }
+
+        # Recheck the birth time without using the Process object's cached data.
+        $running.Refresh()
+        $finalStart = $running.StartTime
+        $exited = $running.HasExited
+        return ($finalStart -is [datetime] -and $finalStart.ToUniversalTime() -eq $start -and
+            $exited -is [bool] -and !$exited)
+    } catch {
+        return $false
+    } finally {
+        for ($i = $locked.Count - 1; $i -ge 0; $i--) { $locked[$i].Dispose() }
+    }
+}
+
+$byPid = @{}
+foreach ($item in $items) {
+    if ($item.Name -isnot [string] -or [string]::IsNullOrWhiteSpace($item.Name) -or
+        !(Test-ProcessId $item.ProcessId) -or !(Test-ProcessId $item.ParentProcessId)) {
+        Write-Output 'BUSY'; exit
+    }
+    $itemPid = [long]$item.ProcessId
+    if ($byPid.ContainsKey($itemPid)) { Write-Output 'BUSY'; exit }
+    $byPid[$itemPid] = $item
+}
+
+$own = @{}
+$cursor = [long]$PID
+$childCreation = $null
+# PID 0 may appear in the snapshot and also marks the end of ancestry.
+while ($cursor -ne 0) {
+    if (!$byPid.ContainsKey($cursor)) {
+        # Launchers may have exited. Exempt only the ancestors already proved;
+        # an absent PID grants no exemption to any process in this snapshot.
+        if ($own.Count -eq 0) { Write-Output 'BUSY'; exit }
+        break
+    }
+    if ($own.ContainsKey($cursor)) { Write-Output 'BUSY'; exit }
+    $ancestor = $byPid[$cursor]
+    $creation = $ancestor.CreationDate
+    if ($creation -isnot [datetime] -or $creation -eq [datetime]::MinValue -or
+        $creation -eq [datetime]::MaxValue) { Write-Output 'BUSY'; exit }
+    $creation = $creation.ToUniversalTime()
+    if ($null -ne $childCreation -and $creation -ge $childCreation) { Write-Output 'BUSY'; exit }
+    $own[$cursor] = $true
+    $childCreation = $creation
+    $cursor = [long]$ancestor.ParentProcessId
+}
+foreach ($item in $items) {
+    if ($item.Name -ieq 'Runner.Worker.exe' -and !$own.ContainsKey([long]$item.ProcessId)) {
+        Write-Output 'BUSY'; exit
+    }
+    if (!$item.Name.StartsWith('codex', [StringComparison]::OrdinalIgnoreCase)) { continue }
+
+    if ($item.ProcessId -gt 0) {
+        $binary = $packagePath + [regex]::Escape($item.Name) + '\z'
+        if ($item.ExecutablePath -is [string]) {
+            $inPackage = Test-InstallationPath $item.ExecutablePath $programFiles $binary
+            if ($inPackage -and $packageHelpers.Contains($item.Name)) { continue }
+            $isCliExe = [string]::Equals($item.Name, 'codex.exe', [StringComparison]::OrdinalIgnoreCase)
+            if (($isCliExe -or [string]::Equals($item.Name, 'codex', [StringComparison]::OrdinalIgnoreCase)) -and
+                $item.CommandLine -is [string] -and (Test-ServerCommand $item.CommandLine $item.ExecutablePath) -and
+                ($inPackage -or ($isCliExe -and (Test-InstallationPath $item.ExecutablePath $userProfile $profileCli) -and
+                    (Test-ProfileServer $item)))) {
+                continue
+            }
+        }
+
+        if ($programFiles -and [string]::Equals($item.Name, $sandboxServiceBinary,
+            [StringComparison]::OrdinalIgnoreCase) -and $null -eq $item.ExecutablePath) {
+            try {
+                $services = @(Get-CimInstance Win32_Service -Filter "ProcessId = $([uint32]$item.ProcessId)")
+            } catch {
+                Write-Output 'BUSY'; exit
+            }
+            if ($services.Count -eq 1 -and (Test-ProcessId $services[0].ProcessId) -and
+                $services[0].ProcessId -eq $item.ProcessId -and $services[0].Name -is [string] -and
+                [string]::Equals($services[0].Name, 'CodexSandboxService.OpenAI.Codex',
+                    [StringComparison]::OrdinalIgnoreCase) -and $services[0].State -is [string] -and
+                [string]::Equals($services[0].State, 'Running', [StringComparison]::OrdinalIgnoreCase) -and
+                $services[0].PathName -is [string]) {
+                $serviceImage = [regex]::Match($services[0].PathName, $serviceCommand)
+                $servicePath = $serviceImage.Groups['path'].Value
+                if ($serviceImage.Success -and (Test-InstallationPath $servicePath $programFiles $binary)) {
+                    continue
+                }
+            }
+        }
+    }
+    Write-Output 'BUSY'; exit
 }
 Write-Output 'CLEAR'
 """
@@ -320,6 +746,7 @@ class LiveAPI:
         result = subprocess.run(
             [str(shell), "-NoProfile", "-NonInteractive", "-Command", HOST_INVENTORY],
             capture_output=True, timeout=30, text=True,
+            env={**os.environ, "PSModulePath": str(shell.parent / "Modules")},
         )
         if result.returncode or result.stdout.strip() != "CLEAR":
             raise RunnerWait("host worker inventory unavailable or busy")
