@@ -1,4 +1,4 @@
-﻿"""One bounded shared-queue cycle for FT-D01."""
+"""One bounded shared-queue cycle for FT-D01."""
 import os
 import re
 import subprocess
@@ -526,6 +526,9 @@ def run_cycle(api=None):
             cycle.wait("WAITING_FOR_RUNNER", "runner or MXC source boundary unavailable")
         except (subprocess.TimeoutExpired, KeyboardInterrupt, SystemExit):
             cycle.stop("worker termination unverified; reconcile descendants and quota")
+        except HttpFailure as exc:
+            repository = exc.repo if exc.repo in {"dbrouste/Bat-Lab-Control", "dbrouste/Bat-Acoustic-Analyser", "dbrouste/bat_full_spectrum_processing"} else "unknown repository"
+            cycle.stop("remote write unconfirmed; reconcile stable branch and exact content" if cycle.e.get("intent") else f"GitHub request failed: {repository}; HTTP {exc.status}")
         except Refused as exc:
             cycle.stop(str(exc))
         except Exception:
