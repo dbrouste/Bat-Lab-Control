@@ -51,3 +51,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'P4 controller safety contracts failed' }
           & python -B scripts/run-control-tests.py
           if ($LASTEXITCODE -ne 0) { throw 'Quota and request queue contracts failed' }
+
+      - name: FT-D01 synthetic controller safety contracts
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python -I -B -c "import sys,unittest; sys.path.insert(0,'.'); sys.exit(not unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.discover('tests',pattern='test_p5_ft_d01*.py')).wasSuccessful())"
+          if ($LASTEXITCODE -ne 0) { throw 'FT-D01 controller safety contracts failed' }
