@@ -23,6 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ai_quota.runtime import admission, ai_session, QuotaDeferred
+from ai_quota.reasoning import Task, exec_argv
 
 TARGET = "dbrouste/Bat-Chirp-Laboratory"
 TARGET_BRANCH = "develop"
@@ -340,7 +341,8 @@ def codex(repo: Path, prompt: str, output: Path, sandbox: str, timeout: int) -> 
     if not cli:
         raise RuntimeError("Codex CLI unavailable to the runner account")
     with admission("maintenance-" + sandbox):
-        command([cli, "exec", "--sandbox", sandbox, "--output-last-message", str(output), "-"],
+        command(exec_argv(cli, Task.REVIEW if sandbox == "read-only" else Task.MAINTENANCE,
+                         "--sandbox", sandbox, "--output-last-message", str(output), "-"),
                 cwd=repo, env=safe_env(), input_text=prompt, timeout=timeout)
     return output.read_text(encoding="utf-8-sig").strip()
 

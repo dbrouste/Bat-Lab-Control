@@ -19,6 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ai_quota.runtime import admission, ai_session, QuotaDeferred
+from ai_quota.reasoning import Task, exec_argv
 
 OWNER_REPO = "dbrouste/Bat-Lab-Control"
 STOP_TITLE = "P4_AUTONOMY_BLOCKED — intervention humaine"
@@ -283,8 +284,8 @@ def invoke_codex(repo, prompt, out, *, sandbox="workspace-write", timeout=900):
     if not cli:
         raise RuntimeError("Codex CLI not on Windows runner PATH")
     with admission("p4-" + sandbox):
-        run_cmd([cli, "exec", "--sandbox", sandbox,
-                 "--output-last-message", str(out), "-"],
+        run_cmd(exec_argv(cli, Task.REVIEW if sandbox == "read-only" else Task.SCIENCE,
+                 "--sandbox", sandbox, "--output-last-message", str(out), "-"),
                 cwd=repo, env=codex_env(), stdin=prompt, timeout=timeout)
     return out.read_text(encoding="utf-8-sig").strip()
 
