@@ -25,135 +25,122 @@ from scripts.p5_ft_d01_scope import (
 
 BASE, UPSTREAM, HEAD, MERGE = ("a" * 40, "b" * 40, "c" * 40, "d" * 40)
 REPAIRED = "e" * 40
-TARGET_WORKFLOW = b"""name: Tests
+ROOT = Path(__file__).resolve().parents[1]
+# Exact source-only fixture for hosted checkouts without the review bundle.
+TARGET_WORKFLOW = b'''name: Python DSP tests
+# Run DSP CI only on demand to conserve GitHub Actions minutes.
 on:
-  workflow_dispatch:
-jobs:
-  dsp:
-    name: DSP (${{ matrix.python-version }})
-    strategy:
-      matrix:
-        python-version: ['3.12', '3.13']
-    steps:
-      - run: python -m unittest
-  ui:
-    name: UI
-    steps:
-      - run: python -m unittest
-"""
+  workflow_dispatch: {}
 
+# Cancel superseded runs when several commits land on the same branch.
+concurrency:
+  group: python-dsp-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Full validation on both supported Python versions when manually invoked.
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install headless Qt runtime
+        run: sudo apt-get update && sudo apt-get install -y libegl1 xvfb xauth libxcb-cursor0 libxkbcommon-x11-0 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-randr0 libxcb-shape0 libxcb-xfixes0 libxcb-xkb1 libxcb-render0 libxcb-sync1 libxcb-shm0 libx11-xcb1 libxcb1 libopengl0
+      - name: Install DSP dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install 'pytest>=8,<10'
+          # PySide6 6.12.0 crashes while constructing pyqtgraph.PlotWidget on Linux CI.
+          # Keep the runtime dependency unchanged until the Qt regression is isolated.
+          pip install 'PySide6==6.10.2' 'PySide6-Addons==6.10.2'
+      - name: Verify IQ amplitude, export, and morphology independently
+        run: |
+          python -m unittest discover -s tests -p 'test_iq_amplitude_export.py' -v
+          python -m unittest discover -s tests -p 'test_amplitude*.py' -v
+          python -m unittest discover -s tests -p 'test_wav_amplitude.py' -v
+          python -m unittest discover -s tests -p 'test_legacy_features.py' -v
+          python -m unittest discover -s tests -p 'test_morphology_features.py' -v
+          python -m unittest discover -s tests -p 'test_annotation_features_validation.py' -v
+      - name: Verify Reassignment-v2 modelling speed and multiprocessing
+        if: github.ref == 'refs/heads/Reassignment-v2'
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pytest -q tests/test_fast_ridge_simplification.py tests/test_ridge_worker_units.py tests/test_ridge_multiprocessing.py tests/test_ridge_stitching.py tests/test_chirp_groups.py
+      - name: Run pytest-based DSP regression cases
+        env:
+          QT_QPA_PLATFORM: xcb
+        run: |
+          xvfb-run -a python -m pytest -q tests/test_adaptive_overlap.py tests/test_spectral_subtraction.py tests/test_spectrogram_zoom_edges.py
+      - name: Verify manual chirp stacking filters and spectrogram
+        env:
+          QT_QPA_PLATFORM: xcb
+        run: |
+          xvfb-run -a python -m pytest -q tests/test_chirp_stack.py tests/test_chirp_stack_filters.py tests/test_chirp_stack_directory.py
+      - name: Diagnose Qt XCB shared-library dependencies
+        run: |
+          QT_XCB_PLUGIN="$(python -c 'from PySide6.QtCore import QLibraryInfo; from pathlib import Path; print(Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)) / "platforms" / "libqxcb.so")')"
+          echo "Qt XCB plugin: $QT_XCB_PLUGIN"
+          ldd "$QT_XCB_PLUGIN"
+          if ldd "$QT_XCB_PLUGIN" | grep -q 'not found'; then
+            echo "::error::Qt XCB platform plugin has missing shared-library dependencies"
+            exit 1
+          fi
+      - name: Verify Qt XCB platform startup
+        env:
+          QT_QPA_PLATFORM: xcb
+          QT_DEBUG_PLUGINS: '1'
+        run: xvfb-run -a python -c 'from PySide6.QtWidgets import QApplication; from PySide6.QtGui import QGuiApplication; app = QApplication([]); print("Qt platform:", QGuiApplication.platformName())'
+      - name: Verify pyqtgraph PlotWidget startup
+        env:
+          QT_QPA_PLATFORM: xcb
+        run: xvfb-run -a python -X faulthandler -c 'from PySide6.QtWidgets import QApplication; import pyqtgraph as pg; app = QApplication([]); widget = pg.PlotWidget(); print("PlotWidget initialized"); widget.close()'
+      - name: Run tests
+        env:
+          QT_QPA_PLATFORM: xcb
+        run: |
+          # Qt UI tests run in their own separate Python process to avoid
+          # PySide6/shiboken native crashes when mixed with DSP tests.
+          xvfb-run -a python -X faulthandler - <<'PY'
+          import unittest
+
+          def without_compact_ui(suite):
+              result = unittest.TestSuite()
+              for item in suite:
+                  if isinstance(item, unittest.TestSuite):
+                      subset = without_compact_ui(item)
+                      if subset.countTestCases():
+                          result.addTest(subset)
+                  elif not item.id().startswith("test_ui_compact."):
+                      result.addTest(item)
+              return result
+
+          all_tests = unittest.defaultTestLoader.discover("tests", pattern="test_*.py")
+          dsp_tests = without_compact_ui(all_tests)
+          print(f"Running {dsp_tests.countTestCases()} DSP / non-compact-UI tests")
+          result = unittest.TextTestRunner(verbosity=2).run(dsp_tests)
+          raise SystemExit(0 if result.wasSuccessful() else 1)
+          PY
+      - name: Run UI tests in isolation
+        env:
+          QT_QPA_PLATFORM: xcb
+        run: xvfb-run -a python -X faulthandler -m unittest discover -s tests -p 'test_ui_compact.py' -v
+'''
 
 def git_blob(data):
     return {"sha": hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest(),
             "encoding": "base64", "size": len(data), "content": base64.b64encode(data).decode()}
 
-
-
-SYNTHETIC_TRACKER = """import numpy as np
-def track_reassigned_ridge(samples, rate, start):
-    fft = 192 if len(samples) < 3000 else 512
-    hop = fft // 4
-    t = start + np.arange(5) * hop / rate
-    f = np.arange(7) * rate / fft
-    matrix = np.abs(samples[1:36]).reshape(7, 5)
-    ridge = matrix[:, 0].argmax()
-    return int(ridge)
-"""
-
-SYNTHETIC_ADAPTER = """DP_OPERAND = (8, 'matrix', 't', 'f', 'fft', 'hop', False, False)
-def tracker_inputs(samples, rate, start):
-    return (samples, rate, start), {}
-"""
-
-SYNTHETIC_CAPTURE = """import sys
-from bat_analysis.reassignment_tracking import track_reassigned_ridge
-def capture_evidence(*args, **kwargs):
-    matches = []
-    def trace(frame, event, arg):
-        if event == "return" and frame.f_code is track_reassigned_ridge.__code__:
-            matches.append(tuple(frame.f_locals[key] for key in ("matrix", "t", "f", "fft", "hop")))
-        return trace
-    previous = sys.gettrace()
-    sys.settrace(trace)
-    try:
-        trajectory = track_reassigned_ridge(*args, **kwargs)
-    finally:
-        sys.settrace(previous)
-    return matches[0], trajectory
-"""
-
-SYNTHETIC_WINDOW = """import sys
-from types import ModuleType
-import numpy as np
-from bat_analyser.tracker_evidence import capture_evidence
-
-class QWidget:
-    pass
-QWidget.__module__ = "PyQtSynthetic.QtWidgets"
-widgets = ModuleType(QWidget.__module__)
-sys.modules[widgets.__name__] = widgets
-
-class CheckBox:
-    def __init__(self, window):
-        self.window = window
-        self.checked = False
-    def isChecked(self):
-        return self.checked
-    def isEnabled(self):
-        return True
-    def click(self):
-        self.checked = not self.checked
-        self.window.render()
-widgets.QCheckBox = CheckBox
-
-class Label:
-    def text(self):
-        return "Exact evidence unavailable"
-widgets.QLabel = Label
-
-class Image:
-    def getViewWidget(self):
-        return self
-    def isVisible(self):
-        return True
-Image.__module__ = "pyqtgraph.synthetic"
-
-class Window(QWidget):
-    def __init__(self, candidates):
-        self.candidates = candidates
-        self.toggle = CheckBox(self)
-        self.label = Label()
-        self.image = Image()
-        self.cache = {}
-        self.select(0)
-    def findChild(self, kind, name):
-        return {'ft_d01_tracker_evidence': self.toggle,
-                'ft_d01_tracker_evidence_status': self.label}[name]
-    def isAncestorOf(self, widget):
-        return widget is self.image
-    def select(self, index):
-        self.index = index
-        self.render()
-    def render(self):
-        if self.toggle.checked and self.index is not None:
-            if self.index not in self.cache:
-                self.cache[self.index] = capture_evidence(*self.candidates[self.index])[0][0]
-            self.image.image = self.cache[self.index]
-        else:
-            self.image.image = np.ones((9, 9))
-"""
-
-SYNTHETIC_UI = """from contextlib import contextmanager
-from bat_analyser.window import Window
-class App:
-    def processEvents(self):
-        pass
-
-@contextmanager
-def mount_window(candidates):
-    window = Window(candidates)
-    yield App(), window, window.select, lambda: window.image, lambda: window.index, lambda: 0
-"""
 
 
 class Worker:
@@ -174,19 +161,11 @@ class Worker:
             if self.api.drift is True:
                 (self.path / "main.py").write_text("unauthorized change", encoding="utf-8")
             return '{"approved":true,"reason":"synthetic approval"}'
-        capture = SYNTHETIC_CAPTURE
-        if self.api.bad_matrix:
-            capture = capture.replace("return matches[0], trajectory",
-                                      "return (matches[0][0] * .65, *matches[0][1:]), trajectory")
-        window = SYNTHETIC_WINDOW
-        if self.api.noop_ui:
-            window = window.replace("        self.window.render()", "        pass")
-        for path, content in {
-            "bat_analyser/tracker_evidence.py": capture,
-            "bat_analyser/window.py": window,
-            "tests/test_tracker_evidence.py": SYNTHETIC_ADAPTER,
-            "tests/test_tracker_evidence_ui.py": SYNTHETIC_UI,
-        }.items():
+        for path in (
+            "bat_analyser/tracker_evidence.py", "bat_analyser/window.py",
+            "tests/test_tracker_evidence.py", "tests/test_tracker_evidence_ui.py",
+        ):
+            content = "# synthetic workflow state fixture"
             target = self.path / path
             target.parent.mkdir(exist_ok=True)
             target.write_text(content + f"\n# attempt {len(self.api.calls)}\n", encoding="utf-8")
@@ -202,15 +181,6 @@ class Worker:
             sibling.write_text("unauthorized change", encoding="utf-8")
 
     def run_tests(self, pattern):
-        if pattern == "test_ft_d01_controller_acceptance.py":
-            result = subprocess.run(
-                [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", pattern],
-                cwd=self.path, capture_output=True, text=True, timeout=20)
-            self.api.acceptance_runs += 1
-            if result.returncode:
-                self.api.acceptance_failure = result.stderr
-                raise WorkerCommandFailed("synthetic acceptance failed")
-            return {"tests": 3, "failures": 0, "skipped": 0, "errors": 0}
         return {"tests": 4, "failures": int(self.api.test_failure), "skipped": 0, "errors": 0}
 
 
@@ -223,9 +193,6 @@ class API:
         self.head = self.number = None
         self.isolation_failure = self.drift = self.timeout = self.test_failure = False
         self.lost_pr = self.merged_flag = False
-        self.bad_matrix = self.noop_ui = False
-        self.acceptance_runs = 0
-        self.acceptance_failure = None
         self.base_sha, self.ci_result, self.policy_flag = BASE, "passed", True
         self.percent = 98
         self.reads = 0
@@ -265,7 +232,7 @@ class API:
         return BASE, UPSTREAM, {"main.py": b"x = 1\n", "requirements.txt": b"",
                                  "bat_analyser/window.py": b"x = 2\n",
                                  "upstream/bat_analysis/reassignment_tracking.py":
-                                     SYNTHETIC_TRACKER.encode()}
+                                     b"# synthetic pinned tracker fixture"}
 
     def ref_target(self):
         return self.head, self.number
@@ -338,7 +305,17 @@ class ControllerTests(unittest.TestCase):
         return self.queue.get("FT-D01")
 
     def cycle(self):
-        return run_cycle(self.api)
+        # These tests cover queue/review/publication. The child oracle has its
+        # own end-to-end subprocess regressions in test_p5_ft_d01_acceptance.
+        from scripts.p5_ft_d01_acceptance import digest, RECEIPT_VERSION
+
+        def approved(worker, source, snapshot, *, authorize):
+            authorize()
+            return {"version": RECEIPT_VERSION, "snapshot": digest(snapshot),
+                    "reference": "a" * 64, "native": "b" * 64}
+
+        with patch("scripts.p5_ft_d01.accept", side_effect=approved):
+            return run_cycle(self.api)
 
     def due(self):
         record = self.record()
@@ -410,6 +387,17 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.cycle(), "BLOCKED_HUMAN")
         self.assertEqual(self.api.manager.summary()["active"], 1)
         self.assertEqual(self.cycle(), "BLOCKED_HUMAN")
+        self.assertEqual(self.api.calls, ["generate"])
+
+    def test_observation_timeout_stops_without_repair_or_quota_release(self):
+        timeout = subprocess.TimeoutExpired("synthetic observation", 120)
+        with patch.object(Worker, "run_observation", create=True, side_effect=timeout) as run:
+            self.assertEqual(run_cycle(self.api), "BLOCKED_HUMAN")
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][-4], "reference")
+        self.assertEqual(self.record()["evidence"]["candidate_stage"], "test")
+        self.assertEqual(self.api.manager.summary()["active"], 1)
+        self.assertEqual(run_cycle(self.api), "BLOCKED_HUMAN")
         self.assertEqual(self.api.calls, ["generate"])
 
     def test_unknown_and_reserve_quota_defer_without_model(self):
@@ -497,20 +485,6 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.cycle(), "BLOCKED_HUMAN")
         self.assertEqual(self.api.calls, ["generate"] * 3)
 
-    def test_controller_acceptance_rejects_wrong_evidence_matrix(self):
-        self.api.bad_matrix = True
-        self.assertEqual(self.cycle(), "BLOCKED_HUMAN")
-        self.assertEqual(self.api.acceptance_runs, 3)
-        self.assertIn("Arrays are not equal", self.api.acceptance_failure)
-        self.assertEqual(self.api.calls, ["generate"] * 3)
-
-    def test_controller_acceptance_rejects_noop_native_toggle(self):
-        self.api.noop_ui = True
-        self.assertEqual(self.cycle(), "BLOCKED_HUMAN")
-        self.assertEqual(self.api.acceptance_runs, 3)
-        self.assertIn("test_native_toggle_selection_and_unavailable", self.api.acceptance_failure)
-        self.assertEqual(self.api.calls, ["generate"] * 3)
-
     def test_publication_lost_response_is_terminal_and_idempotent(self):
         self.api.lost_pr = True
         self.assertEqual(self.cycle(), "BLOCKED_HUMAN")
@@ -574,6 +548,28 @@ class ControllerTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_p5_steps_validate_and_use_the_trusted_dedicated_runtime(self):
+        import yaml
+
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/p5-ft-d01.yml"
+        document = yaml.load(workflow.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+        steps = [step for step in document["jobs"]["ft-d01"]["steps"] if "run" in step]
+        self.assertEqual(len(steps), 2)
+        self.assertNotIn("BATLAB_REPO_PATH", workflow.read_text(encoding="utf-8"))
+        for step, entry in zip(steps, ("test_p5_ft_d01*.py", "scripts/run-p5-ft-d01.py")):
+            with self.subTest(step=step["name"]):
+                self.assertEqual(step["env"]["BATLAB_P5_PYTHON"], "${{ vars.BATLAB_P5_PYTHON }}")
+                run = step["run"]
+                assignment = run.index("$python = $env:BATLAB_P5_PYTHON")
+                validation = run.index(
+                    r"if ($python -notmatch '^[A-Za-z]:[\\/]' -or -not (Test-Path -LiteralPath $python -PathType Leaf))")
+                failure = run.index("throw 'BATLAB_P5_PYTHON")
+                invocation = run.index("& $python -I -B")
+                self.assertLess(assignment, validation)
+                self.assertLess(validation, failure)
+                self.assertLess(failure, invocation)
+                self.assertIn(entry, run[invocation:])
+
     def test_p5_exact_guard_and_no_widening(self):
         try:
             import yaml
@@ -597,13 +593,15 @@ class GitHubAdapterTests(unittest.TestCase):
         self.api = LiveAPI()
         self.calls = []
         self.run = {
-            "id": 42, "head_sha": HEAD, "head_branch": BRANCH, "event": "workflow_dispatch",
+            "id": 42, "run_attempt": 2, "head_sha": HEAD, "head_branch": BRANCH, "event": "workflow_dispatch",
             "path": ".github/workflows/tests.yml", "created_at": "2026-01-02T00:00:00Z",
             "status": "completed", "conclusion": "success",
         }
-        self.jobs = [{"run_id": 42, "head_sha": HEAD, "status": "completed",
-                      "conclusion": "success", "name": name}
-                     for name in ("DSP (3.12)", "DSP (3.13)", "UI")]
+        self.jobs = [{"id": index, "run_id": 42, "run_attempt": 2, "head_sha": HEAD, "status": "completed",
+                      "conclusion": "success", "name": name,
+                      "steps": [{"name": step, "status": "completed", "conclusion": "success"}
+                                for step in ("Run tests", "Run UI tests in isolation")]}
+                     for index, name in enumerate(("test (3.11)", "test (3.12)"), start=100)]
         self.checks = [{"head_sha": HEAD, "status": "completed", "conclusion": "success"}]
         self.statuses = []
 
@@ -612,7 +610,7 @@ class GitHubAdapterTests(unittest.TestCase):
         self.calls.append(endpoint)
         if endpoint.startswith("/actions/workflows/tests.yml/runs?head_sha=" + HEAD):
             return {"workflow_runs": [self.run], "total_count": 1}
-        if endpoint.startswith("/actions/runs/42/jobs?"):
+        if endpoint.startswith("/actions/runs/42/attempts/2/jobs?"):
             return {"jobs": self.jobs, "total_count": len(self.jobs)}
         if endpoint == "/contents/.github/workflows/tests.yml?ref=" + HEAD:
             return dict(git_blob(TARGET_WORKFLOW), type="file", path=".github/workflows/tests.yml")
@@ -623,6 +621,9 @@ class GitHubAdapterTests(unittest.TestCase):
         raise AssertionError("unexpected API request")
 
     def test_fixed_workflow_matrix_and_failures(self):
+        snapshot = ROOT / "reference/analyser/tests-workflow.yml"
+        if snapshot.is_file():
+            self.assertEqual(snapshot.read_bytes(), TARGET_WORKFLOW)
         with patch.object(self.api, "request", side_effect=self.request):
             self.assertEqual(self.api.ci(HEAD, 0)[:2], ("passed", [42]))
             self.jobs[1]["conclusion"] = "failure"
@@ -646,10 +647,37 @@ class GitHubAdapterTests(unittest.TestCase):
             for index in range(len(complete)):
                 self.jobs = complete[:index] + complete[index + 1:]
                 self.assertEqual(self.api.ci(HEAD, 0)[0], "failed")
-            self.jobs = [complete[0], complete[0], complete[2]]
+            self.jobs = [complete[0], complete[0]]
             self.assertEqual(self.api.ci(HEAD, 0)[0], "failed")
             self.jobs = complete + [dict(complete[0], name="unexpected")]
             self.assertEqual(self.api.ci(HEAD, 0)[0], "failed")
+
+    def test_requires_both_completed_steps_in_each_matrix_job(self):
+        with patch.object(self.api, "request", side_effect=self.request):
+            for job in self.jobs:
+                original = job["steps"]
+                for index in range(2):
+                    for status, conclusion in (("completed", "skipped"), ("completed", "cancelled"),
+                                               ("completed", "failure"), ("in_progress", None)):
+                        with self.subTest(job=job["name"], step=index, conclusion=conclusion):
+                            job["steps"] = [dict(step) for step in original]
+                            job["steps"][index].update(status=status, conclusion=conclusion)
+                            self.assertEqual(self.api.ci(HEAD, 0)[0], "failed")
+                    job["steps"] = original[:index] + original[index+1:]
+                    self.assertEqual(self.api.ci(HEAD, 0)[0], "failed")
+                    job["steps"] = original + [original[index]]
+                    self.assertEqual(self.api.ci(HEAD, 0)[0], "failed")
+                job["steps"] = original + [{"name": "Verify Reassignment-v2 modelling speed and multiprocessing",
+                                            "status": "completed", "conclusion": "skipped"}]
+            self.assertEqual(self.api.ci(HEAD, 0)[0], "passed")
+            self.jobs[-1]["run_attempt"] = 1
+            self.assertEqual(self.api.ci(HEAD, 0)[0], "failed")
+
+    def test_workflow_commands_are_pinned(self):
+        with patch.object(self.api, "request", side_effect=self.request), patch(
+                __name__ + ".TARGET_WORKFLOW", TARGET_WORKFLOW.replace(b"unittest", b"true")):
+            with self.assertRaises(Refused):
+                self.api.ci(HEAD, 0)
 
     def test_snapshot_preserves_existing_synthetic_tests_without_assets(self):
         synthetic = b'"""Synthetic tracker regression."""\nimport unittest\n'

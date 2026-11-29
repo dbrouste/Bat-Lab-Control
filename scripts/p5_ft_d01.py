@@ -10,7 +10,7 @@ from ai_quota.engine import Decision, Snapshot, decide
 from control_queue.development import DevelopmentQueue, cycle_lock
 from control_queue.schema import strict_json
 from scripts.p4_source_worker import IsolationUnavailable, WorkerCommandFailed
-from scripts.p5_ft_d01_acceptance import CASE_CONTRACT, HARNESS_SOURCE
+from scripts.p5_ft_d01_acceptance import CASE_CONTRACT, HARNESS_SOURCE, accept, receipt_matches
 from scripts.p5_ft_d01_api import HttpFailure, LiveAPI, RunnerWait, positive_id
 from scripts.p5_ft_d01_scope import (
     BRANCH, DEFINITION, HARNESS, REQUIRED, SPEC, TASK_ID, Refused,
@@ -166,7 +166,7 @@ class Cycle:
         return files
 
     def review_snapshot(self, baseline, files, changed):
-        return {**files, HARNESS: HARNESS_SOURCE.encode(),
+        return {**files, HARNESS: HARNESS_SOURCE,
                 REVIEW_FILE: ordered_diff(baseline, files, changed)}
 
     def model(self, worker, directory, prompt, *, review=False):
@@ -246,14 +246,21 @@ class Cycle:
                 raise Refused("source digest changed during test or review")
 
         try:
-            if self.e["candidate_stage"] == "test":
+            if (self.e["candidate_stage"] == "test"
+                    or not receipt_matches(self.e.get("tests"), expected)):
                 self.preflight()
                 self.save("TESTING")
                 worker.probe(review=True)
                 unchanged()
-                results = {}
-                suites = [("test_ft_d01_controller_acceptance.py", 3),
-                          ("test_tracker_evidence.py", 4), ("test_tracker_evidence_ui.py", 3)]
+                try:
+                    results = {"acceptance": accept(worker, source, expected,
+                                                    authorize=self.api.authorize)}
+                except WorkerCommandFailed:
+                    unchanged()
+                    self.save(candidate_stage="repair", repair_reason="tests")
+                    return
+                unchanged()
+                suites = [("test_tracker_evidence.py", 4), ("test_tracker_evidence_ui.py", 3)]
                 for pattern, minimum in suites:
                     self.api.authorize()
                     try:
@@ -321,8 +328,11 @@ class Cycle:
         if not re.fullmatch("[0-9a-f]{32}", reviewed_dir):
             raise Refused("missing reviewed snapshot identity")
         reviewed_source = self.state / TASK_ID / reviewed_dir / "source"
-        if hashes(self.staged_files(reviewed_source)) != hashes(self.review_snapshot(baseline, files, changes)):
+        expected = hashes(self.review_snapshot(baseline, files, changes))
+        if hashes(self.staged_files(reviewed_source)) != expected:
             raise Refused("reviewed snapshot changed before publication")
+        if not receipt_matches(self.e["tests"], expected):
+            raise Refused("missing supervised acceptance for reviewed source")
         patch = {path: files[path] for path in changes}
         if hashes(patch) != self.e["patch"]:
             raise Refused("tested patch digest differs")
@@ -382,7 +392,7 @@ class Cycle:
         self.preflight()
         head, number, base = self.e["head"], self.e["pr"], self.e["base"]
         receipt = self.e["publications"][-1]
-        if (not self.e.get("reviewed") or not self.e.get("tests")
+        if (not self.e.get("reviewed") or not self.e.get("tests", {}).get("acceptance")
                 or receipt != {"head": head, "base": base, "pr": number, "patch": self.e["patch"],
                                "tests": self.e["tests"], "reviewed": True}):
             raise Refused("exact published head lacks test and review receipts")

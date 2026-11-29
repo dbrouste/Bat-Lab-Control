@@ -13,10 +13,15 @@ Merge the controller through the protected Control main workflow. Enable
 `BATLAB_P5_FTD01_ENABLED` and use the existing shared
 `BATLAB_CONTROL_STATE_DIR`, `BATLAB_QUOTA_MODE=active` and, when authorized,
 `BATLAB_QUOTA_OVERDRIVE_UNTIL`. The runner must be NUCBOX_K8 (ID 21), with the
-existing Windows self-hosted labels and MXC support. Its configured interpreter
-must have the synthetic test runtime dependencies, including the target DSP and
-Qt dependencies. The lab repository path is used solely to locate that
-interpreter. The job uses the existing Control token, administration-read
+existing Windows self-hosted labels and MXC support. Before enabling P5, the
+operator must provision a stable dedicated Python runtime outside the runner's
+checkouts and set the trusted Control repository variable `BATLAB_P5_PYTHON`
+to its existing `python.exe` on an absolute local drive path. Both P5 steps
+validate and use that interpreter. Install the controller and target DSP and
+Qt dependencies in that runtime so they are importable with `-I`, including
+PySide6, pyqtgraph, sounddevice, soundfile, colorama, python-dateutil and
+packaging. MXC must be able to run the same interpreter for the observation
+children. The job uses the existing Control token, administration-read
 credential and separate BATLAB_PUSH_TOKEN target credential.
 
 Control main must have strict controller-safety and workflow-security checks
@@ -34,13 +39,44 @@ and probes that creating or opening files for writing there is denied before a
 model can run. The controller verifies upstream and target digests across stages.
 The source-only worker starts Codex without requiring Git metadata.
 
-The controller stages its acceptance suite after generation and runs it in a
-separate read-only MXC process. Controller-generated chirps drive the pinned
-tracker. The suite reads its DP operand in the tracker frame and compares the
-matrix, axes, FFT, hop and trajectory with the feature output. It clicks the
-native checkbox and reads the attached image to check switching, restoration,
-selection and unavailable evidence. The reviewer verifies the tracker source
-coordinates and the synthetic window wiring against the full patch.
+After generation, the controller stages a fixed observation driver and uses
+the read-only MXC profile. A reference child imports only pinned upstream
+source and captures the weighted matrix at the real DP score update. Other
+children run the candidate diagnostic API and operate the real MainWindow
+with a synthetic WAV, native selection and an isolated Qt settings file. The
+parent requires successful OS process exits and validates bounded artifacts
+containing matrix values, axes, trajectory, native image and view state. The
+parent creates the receipt and binds it to the tested source snapshot.
+
+The native cache check fills eleven distinct keys in fresh windows and probes
+one key per fill, so a probe miss cannot evict a later key before it is checked.
+The driver also replaces the synthetic WAV in place, changes the effective
+`n_fft` option via the isolated Qt settings, and refreshes the
+same branch with a new synthetic revision SHA. Each change must trigger a
+tracker call, display the expected evidence, and allow immediate reuse. The
+revision fixture keeps the pinned tracker source intact.
+
+Synthetic detections have valid off-midpoint peaks. With explicit bounds, the
+evidence matrix can stay identical when the DP anchor changes. The driver
+therefore records the actual pinned tracker call's anchor and the parent checks
+it alongside the displayed evidence. The native zoom
+check waits for the Qt timer and the matching spectrogram worker result with
+the switch off and on. It verifies that the enabled image and view state
+survive the refresh and that switching off restores the refreshed ordinary tile.
+
+The driver selects automatic drafts behind a retained manual draft, then uses
+the native delete action to leave a draft whose selector index and ID differ
+from those of its detector call. The parent checks both images against the
+pinned evidence for the selected drafts. Selecting the manual draft while
+evidence is visible must clear the image or restore the ordinary tile. An
+ambiguous match must also report unavailable. The parent checks both selections
+against the switch-off view, annotations and curves and requires zero tracker
+calls for either unavailable case.
+
+Candidate code can fabricate observations within its own Python process.
+Independent source-only review of the exact patch remains mandatory. Generated
+unittest suites run through SourceWorker and contribute supplemental results.
+Their counts or stdout cannot establish acceptance.
 
 The candidate implements an initially disabled native Qt switch for the exact
 V4 DP evidence. The fixed allowlist permits annotation/bridge, window and
@@ -51,8 +87,10 @@ hashes, test counts, review outcome and the exact publication identities.
 
 The reserved branch is `autonomy/ft-d01-exact-evidence-v1` and the PR targets
 `develop`. The controller dispatches the existing `tests.yml` workflow and
-requires the complete DSP and UI job matrix declared by that workflow at the
-published head. It also supervises check runs and commit statuses. Target
+verifies the immutable workflow at the published head. For the exact run
+attempt, both `test (3.11)` and `test (3.12)` must complete successfully, and
+each must report one successful `Run tests` step and one successful
+`Run UI tests in isolation` step. It also supervises check runs and commit statuses. Target
 protection proof is required for merge and completion. If the target protection
 API is unavailable, the reviewed PR remains available for owner validation
 after CI. GitHub approval and server protection decisions apply at merge.

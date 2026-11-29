@@ -24,7 +24,7 @@ ALLOWED = frozenset(
 )
 REQUIRED = frozenset(("bat_analyser/tracker_evidence.py", "tests/test_tracker_evidence.py",
                       "tests/test_tracker_evidence_ui.py"))
-HARNESS = "tests/test_ft_d01_controller_acceptance.py"
+HARNESS = "ft-d01-acceptance.py"
 MAX_FILE = 512 * 1024
 MAX_TOTAL = 8 * 1024 * 1024
 MAX_FILES = 250

@@ -19,19 +19,20 @@ from scripts.p4_source_worker import IsolationUnavailable, SourceWorker, WorkerC
 from scripts.p5_ft_d01_scope import (
     ALLOWED, BASE, BRANCH, CONTROL, HARNESS, ISSUES, MAX_FILE, MAX_FILES, MAX_TOTAL,
     TARGET, UPSTREAM, Refused, check_directory, checked_stat, issue_matches,
-    object_id, safe_name, selected, synthetic_test,
+    object_id, safe_name, selected, sha, synthetic_test,
 )
-from scripts.p5_ft_d01_ci import expected_jobs
+from scripts.p5_ft_d01_ci import expected_jobs, passed_steps
+from scripts.p5_ft_d01_driver import TRACKER_HASH
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTROLLER_FILES = (
     "scripts/p5_ft_d01.py", "scripts/p5_ft_d01_scope.py", "scripts/p5_ft_d01_api.py",
-    "scripts/p5_ft_d01_acceptance.py", "scripts/p5_ft_d01_ci.py", "scripts/run-p5-ft-d01.py",
+    "scripts/p5_ft_d01_driver.py", "scripts/p5_ft_d01_acceptance.py", "scripts/p5_ft_d01_ci.py", "scripts/run-p5-ft-d01.py",
     "scripts/p4_policy.py", "scripts/p4_source_worker.py", "control_queue/development.py",
     "control_queue/controller.py", "control_queue/schema.py", "ai_quota/runtime.py",
     "ai_quota/provider.py", "ai_quota/engine.py", "ai_quota/example.toml",
     ".github/workflows/p5-ft-d01.yml",
-    "tests/test_p5_ft_d01.py", "scripts/audit_workflows.py",
+    "tests/test_p5_ft_d01.py", "tests/test_p5_ft_d01_acceptance.py", "scripts/audit_workflows.py",
 )
 RUNNER = "NUCBOX_K8"
 RUNNER_ID = 21
@@ -110,6 +111,17 @@ print('UPSTREAM_READ')
         if result.strip() != "UPSTREAM_READ":
             raise IsolationUnavailable("upstream read-only sandbox probe failed")
         self.verified = True
+
+    def run_observation(self, args):
+        if not self.verified:
+            raise IsolationUnavailable("source sandbox has not passed its probe")
+        result = subprocess.run(
+            [self.cli, "sandbox", "-P", "p4-source", "-C", str(self.repo),
+             "--", *map(str, args)], cwd=self.repo, env=self.env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=120)
+        if result.returncode != 0:
+            raise WorkerCommandFailed("isolated diagnostic process failed")
 
     def generate(self, prompt, output, *, review=False, timeout=900):
         if not self.verified:
@@ -377,9 +389,12 @@ class LiveAPI:
         if type(default) is not str or not re.fullmatch(r"[A-Za-z0-9_/-]{1,100}", default):
             raise Refused("upstream default branch unavailable")
         upstream = self.ref(UPSTREAM, default)
+        self.workflow_jobs(base)
         files = self.snapshot_files(TARGET, base)
         files.update({"upstream/" + path: data for path, data in
                       self.snapshot_files(UPSTREAM, upstream, upstream=True).items()})
+        if sha(files["upstream/bat_analysis/reassignment_tracking.py"]) != TRACKER_HASH:
+            raise Refused("unrecognized pinned V4 tracker")
         return base, upstream, files
 
     def pulls(self):
@@ -554,14 +569,21 @@ class LiveAPI:
         for run in relevant:
             run_id = positive_id(run["id"])
             run_ids.append(run_id)
-            jobs = self.pages(TARGET, f"/actions/runs/{run_id}/jobs?filter=latest", "jobs")
-            if (run["status"] == "completed" and
-                    (run.get("conclusion") != "success"
-                     or Counter(job.get("name") for job in jobs) != expected)):
+            attempt = positive_id(run.get("run_attempt"))
+            jobs = self.pages(TARGET, f"/actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
+            names = Counter(job.get("name") for job in jobs)
+            job_ids = {positive_id(job.get("id")) for job in jobs}
+            completed = run["status"] == "completed"
+            if (len(job_ids) != len(jobs) or names - Counter(expected.keys())
+                    or (completed and (run.get("conclusion") != "success"
+                                       or names != Counter(expected.keys())))):
                 return "failed", run_ids, checks, statuses
             for job in jobs:
+                job_completed = job.get("status") == "completed"
                 if (job.get("head_sha") != head or job.get("run_id") != run_id
-                        or (job.get("status") == "completed" and job.get("conclusion") != "success")):
+                        or job.get("run_attempt") != attempt or (completed and not job_completed)
+                        or (job_completed and (job.get("conclusion") != "success"
+                                               or not passed_steps(job, expected[job["name"]])))):
                     return "failed", run_ids, checks, statuses
             pending |= run["status"] != "completed" or any(j["status"] != "completed" for j in jobs)
         return ("pending" if pending else "passed"), run_ids, checks, statuses

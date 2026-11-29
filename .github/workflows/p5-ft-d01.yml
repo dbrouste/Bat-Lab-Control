@@ -20,8 +20,6 @@ jobs:
     if: github.repository == 'dbrouste/Bat-Lab-Control' && github.ref == 'refs/heads/main' && contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name) && vars.BATLAB_P5_FTD01_ENABLED == 'true'
     runs-on: [self-hosted, Windows, X64, batlab]
     timeout-minutes: 145
-    env:
-      BATLAB_REPO_PATH: ${{ vars.BATLAB_REPO_PATH }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -29,9 +27,14 @@ jobs:
           ref: ${{ github.sha }}
       - name: FT-D01 synthetic controller tests
         shell: powershell
+        env:
+          BATLAB_P5_PYTHON: ${{ vars.BATLAB_P5_PYTHON }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $python = Join-Path $env:BATLAB_REPO_PATH '.venv/Scripts/python.exe'
+          $python = $env:BATLAB_P5_PYTHON
+          if ($python -notmatch '^[A-Za-z]:[\\/]' -or -not (Test-Path -LiteralPath $python -PathType Leaf)) {
+            throw 'BATLAB_P5_PYTHON must point to an existing interpreter on an absolute local drive path'
+          }
           $env:PYTHONNOUSERSITE = '1'
           $env:TEMP = $env:RUNNER_TEMP
           $env:TMP = $env:RUNNER_TEMP
@@ -40,6 +43,7 @@ jobs:
       - name: Fixed FT-D01 cycle
         shell: powershell
         env:
+          BATLAB_P5_PYTHON: ${{ vars.BATLAB_P5_PYTHON }}
           BATLAB_CONTROL_STATE_DIR: ${{ vars.BATLAB_CONTROL_STATE_DIR }}
           BATLAB_QUOTA_MODE: ${{ vars.BATLAB_QUOTA_MODE }}
           BATLAB_QUOTA_OVERDRIVE_UNTIL: ${{ vars.BATLAB_QUOTA_OVERDRIVE_UNTIL }}
@@ -48,6 +52,9 @@ jobs:
           GH_P5_ANALYSER_TOKEN: ${{ secrets.BATLAB_PUSH_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $python = Join-Path $env:BATLAB_REPO_PATH '.venv/Scripts/python.exe'
+          $python = $env:BATLAB_P5_PYTHON
+          if ($python -notmatch '^[A-Za-z]:[\\/]' -or -not (Test-Path -LiteralPath $python -PathType Leaf)) {
+            throw 'BATLAB_P5_PYTHON must point to an existing interpreter on an absolute local drive path'
+          }
           & $python -I -B scripts/run-p5-ft-d01.py
           if ($LASTEXITCODE -ne 0) { throw 'FT-D01 cycle could not run' }
