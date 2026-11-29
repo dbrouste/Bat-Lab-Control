@@ -6,6 +6,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ai_quota.provider import executable
+from ai_quota.reasoning import Task, exec_argv
 from ai_quota.runtime import admission, QuotaDeferred
 from control_queue.executor import safe_env
 
@@ -20,8 +21,8 @@ def run():
         raise ValueError("Prompt limit is 12000 characters")
     try:
         with admission("legacy-" + args.sandbox):
-            result = subprocess.run([executable(), "exec", "--sandbox", args.sandbox,
-                                     "--output-last-message", args.output, "-"],
+            result = subprocess.run(exec_argv(executable(), Task.REVIEW if args.sandbox == "read-only" else Task.MAINTENANCE,
+                                     "--sandbox", args.sandbox, "--output-last-message", args.output, "-"),
                                     input=prompt, text=True, encoding="utf-8", env=safe_env())
             if result.returncode:
                 raise RuntimeError("Codex worker failed")

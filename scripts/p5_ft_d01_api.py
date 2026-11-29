@@ -14,6 +14,7 @@ import urllib.parse
 import urllib.request
 
 from ai_quota import runtime
+from ai_quota.reasoning import Task, exec_argv
 from scripts.p4_policy import validate_protection
 from scripts.p4_source_worker import IsolationUnavailable, SourceWorker, WorkerCommandFailed
 from scripts.p5_ft_d01_scope import (
@@ -129,8 +130,8 @@ print('UPSTREAM_READ')
         if len(prompt) > 12000:
             raise ValueError("prompt exceeds bound")
         # Fresh source exports deliberately contain no Git metadata.
-        command = [self.cli, "exec", "--strict-config", "--ephemeral", "--ignore-rules",
-                   "--skip-git-repo-check", "--output-last-message", str(output), "-"]
+        command = exec_argv(self.cli, Task.REVIEW if review else Task.ALGORITHM, "--strict-config", "--ephemeral", "--ignore-rules",
+                   "--skip-git-repo-check", "--output-last-message", str(output), "-")
         result = subprocess.run(command, input=prompt, cwd=self.repo, env=self.env,
                                 capture_output=True, text=True, encoding="utf-8", timeout=timeout)
         if result.returncode:

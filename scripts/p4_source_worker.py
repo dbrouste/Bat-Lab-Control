@@ -13,6 +13,7 @@ import subprocess
 import sys
 
 from ai_quota.provider import executable
+from ai_quota.reasoning import Task, exec_argv
 
 
 class IsolationUnavailable(RuntimeError):
@@ -127,8 +128,8 @@ print('WRITE' if writable else 'READ')
             raise ValueError("prompt exceeds bound")
         # Each invocation is a new ephemeral session. Review never resumes or
         # forks generation. The profile is selected from this private config.
-        result = subprocess.run([self.cli, "exec", "--strict-config", "--ephemeral",
-                                 "--ignore-rules", "--output-last-message", str(output), "-"],
+        result = subprocess.run(exec_argv(self.cli, Task.REVIEW if review else Task.SCIENCE, "--strict-config", "--ephemeral",
+                                 "--ignore-rules", "--output-last-message", str(output), "-"),
                                 input=prompt, cwd=self.repo, env=self.env,
                                 capture_output=True, text=True, encoding="utf-8", timeout=timeout)
         if result.returncode:

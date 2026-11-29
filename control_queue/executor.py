@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 from ai_quota.provider import executable
+from ai_quota.reasoning import Task, exec_argv
 
 ROOT = Path(__file__).resolve().parents[1]
 REVIEW_PROMPT = (
@@ -38,8 +39,8 @@ def execute(data, report_dir):
         cwd, prompt = ROOT, None
     elif task == "ai-review":
         # Admission MUST be performed by Queue before reaching this adapter.
-        command = [executable(), "exec", "--sandbox", "read-only", "--output-last-message",
-                   str(report_dir / "review.md"), "-"]
+        command = exec_argv(executable(), Task.REVIEW, "--sandbox", "read-only", "--output-last-message",
+                   str(report_dir / "review.md"), "-")
         cwd, prompt = ROOT, REVIEW_PROMPT
     else:
         raise ValueError("unknown task")
