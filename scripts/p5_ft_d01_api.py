@@ -41,22 +41,183 @@ WORKFLOW = "tests.yml"
 HOST_INVENTORY = r"""
 $ErrorActionPreference = 'Stop'
 $items = @(Get-CimInstance Win32_Process)
+$programFiles = [Environment]::GetFolderPath('ProgramFiles')
+$userProfile = [Environment]::GetFolderPath('UserProfile')
+# Match the package full name, including the OpenAI publisher ID.
+$packagePath = [regex]::Escape($programFiles) +
+    '\\WindowsApps\\OpenAI\.Codex_(?:[0-9]+\.){3}[0-9]+_(?:x86|x64|arm|arm64|neutral)__2p2nqsd0c76g0' +
+    '(?:\\[A-Za-z0-9_.-]*[A-Za-z0-9_-])*\\'
+$profileCli = '\A' + [regex]::Escape($userProfile) + '(?:' +
+    '\\\.codex\\packages\\app-server-daemon\\releases\\(?:[0-9]+\.){2}[0-9]+-x86_64-pc-windows-msvc\\bin|' +
+    '\\\.vscode\\extensions\\openai\.chatgpt-(?:[0-9]+\.){2}[0-9]+-win32-x64\\bin\\windows-x86_64)\\codex\.exe\z'
+$serverCommand = '\A(?:"[^"]+"|[^\s"]+)[ \t]+(?:app-server|exec-server)(?:[ \t]|\z)'
+$sandboxServiceBinary = 'codex-windows-sandbox-service.exe'
+$packageHelpers = [Collections.Generic.HashSet[string]]::new(
+    [string[]]@('codex-code-mode-host.exe', 'codex-computer-use-swift.exe', $sandboxServiceBinary),
+    [StringComparer]::OrdinalIgnoreCase)
+
+function Test-ProcessId($value) {
+    ($value -is [uint32] -or $value -is [int] -or $value -is [long]) -and
+        $value -ge 0 -and $value -le [uint32]::MaxValue
+}
+
+function Test-OpenAIPublisher($path) {
+    try {
+        $signatures = @(Get-AuthenticodeSignature -LiteralPath $path -ErrorAction Stop)
+        if ($signatures.Count -ne 1 -or
+            $signatures[0].Status -ne [System.Management.Automation.SignatureStatus]::Valid -or
+            $null -eq $signatures[0].SignerCertificate) { return $false }
+        $subject = $signatures[0].SignerCertificate.SubjectName.Decode(
+            [System.Security.Cryptography.X509Certificates.X500DistinguishedNameFlags]::UseCommas)
+    } catch {
+        return $false
+    }
+
+    # Read whole X.500 attributes so quoted values cannot impersonate CN or O fields.
+    $fields = [regex]::Matches($subject, '\G(?:\A|, | \+ )(?<key>[^=,+"\s]+)=(?<value>"(?:[^"]|"")*"|[^",+]*)(?=,| \+ |\z)')
+    if ($fields.Count -eq 0) { return $false }
+    $last = $fields[$fields.Count - 1]
+    if ($last.Index + $last.Length -ne $subject.Length) { return $false }
+
+    $publisher = @{}
+    foreach ($field in $fields) {
+        $key = $field.Groups['key'].Value
+        if ($key -cnotin 'CN', 'O') { continue }
+        if ($publisher.ContainsKey($key) -or ![string]::Equals(
+            $field.Groups['value'].Value, '"OpenAI OpCo, LLC"', [StringComparison]::Ordinal)) {
+            return $false
+        }
+        $publisher[$key] = $true
+    }
+    return $publisher.Count -eq 2
+}
+
+function Test-ProfileServer($item) {
+    $creation = $item.CreationDate
+    if ($creation -isnot [datetime] -or $creation -eq [datetime]::MinValue -or
+        $creation -eq [datetime]::MaxValue) { return $false }
+
+    $image = $null
+    try {
+        $path = [IO.Path]::GetFullPath($item.ExecutablePath)
+        if (![string]::Equals($path, $item.ExecutablePath, [StringComparison]::OrdinalIgnoreCase)) {
+            return $false
+        }
+        $processes = @(Get-Process -Id $item.ProcessId -ErrorAction Stop)
+        if ($processes.Count -ne 1) { return $false }
+        $running = $processes[0]
+        $exited = $running.HasExited
+        if (!(Test-ProcessId $running.Id) -or $running.Id -ne $item.ProcessId -or
+            $exited -isnot [bool] -or $exited) { return $false }
+        $start = $running.StartTime
+        if ($start -isnot [datetime] -or $start -eq [datetime]::MinValue -or
+            $start -eq [datetime]::MaxValue) { return $false }
+
+        $start = $start.ToUniversalTime()
+        $cimTicks = $creation.ToUniversalTime().Ticks
+        # CIM records microseconds while Process.StartTime can retain 100 ns ticks.
+        if (($start.Ticks - ($start.Ticks % 10)) -ne ($cimTicks - ($cimTicks % 10))) {
+            return $false
+        }
+        $modulePath = $running.MainModule.FileName
+        if ($modulePath -isnot [string] -or
+            ![string]::Equals($path, $modulePath, [StringComparison]::OrdinalIgnoreCase)) {
+            return $false
+        }
+
+        # Keep the image readable by Authenticode while excluding writers and deletes.
+        $image = New-Object -TypeName System.IO.FileStream -ArgumentList @(
+            $path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read) -ErrorAction Stop
+        $file = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+        if ($null -eq $image -or $file.FullName -isnot [string] -or
+            ![string]::Equals($path, $file.FullName, [StringComparison]::OrdinalIgnoreCase)) {
+            return $false
+        }
+        foreach ($stamp in @($file.CreationTimeUtc, $file.LastWriteTimeUtc)) {
+            if ($stamp -isnot [datetime] -or $stamp -le [datetime]::FromFileTimeUtc(0) -or
+                $stamp -gt $start) { return $false }
+        }
+        if (!(Test-OpenAIPublisher $path)) { return $false }
+
+        # Recheck the birth time without using the Process object's cached data.
+        $running.Refresh()
+        $finalStart = $running.StartTime
+        $exited = $running.HasExited
+        return ($finalStart -is [datetime] -and $finalStart.ToUniversalTime() -eq $start -and
+            $exited -is [bool] -and !$exited)
+    } catch {
+        return $false
+    } finally {
+        if ($null -ne $image) { $image.Dispose() }
+    }
+}
+
+$byPid = @{}
+foreach ($item in $items) {
+    if ($item.Name -isnot [string] -or [string]::IsNullOrWhiteSpace($item.Name) -or
+        !(Test-ProcessId $item.ProcessId) -or !(Test-ProcessId $item.ParentProcessId)) {
+        Write-Output 'BUSY'; exit
+    }
+    $itemPid = [long]$item.ProcessId
+    if ($byPid.ContainsKey($itemPid)) { Write-Output 'BUSY'; exit }
+    $byPid[$itemPid] = $item
+}
+
 $own = @{}
-$cursor = [int]$PID
-while ($cursor -and !$own.ContainsKey($cursor)) {
+$cursor = [long]$PID
+$childCreation = $null
+# PID 0 may appear in the snapshot and also marks the end of ancestry.
+while ($cursor -ne 0) {
+    if (!$byPid.ContainsKey($cursor) -or $own.ContainsKey($cursor)) { Write-Output 'BUSY'; exit }
+    $ancestor = $byPid[$cursor]
+    $creation = $ancestor.CreationDate
+    if ($creation -isnot [datetime] -or $creation -eq [datetime]::MinValue -or
+        $creation -eq [datetime]::MaxValue) { Write-Output 'BUSY'; exit }
+    $creation = $creation.ToUniversalTime()
+    if ($null -ne $childCreation -and $creation -ge $childCreation) { Write-Output 'BUSY'; exit }
     $own[$cursor] = $true
-    $parent = @($items | Where-Object ProcessId -eq $cursor)
-    if ($parent.Count -ne 1) { break }
-    $cursor = [int]$parent[0].ParentProcessId
+    $childCreation = $creation
+    $cursor = [long]$ancestor.ParentProcessId
 }
 foreach ($item in $items) {
-    if ($own.ContainsKey([int]$item.ProcessId)) { continue }
-    if ($item.Name -ieq 'Runner.Worker.exe') { Write-Output 'BUSY'; exit }
-    if ($item.Name -imatch '^codex(?:[-_].*)?(?:\.exe)?$') {
-        if (!$item.CommandLine -or $item.CommandLine -notmatch '\s(?:app-server|exec-server)(?:\s|$)') {
-            Write-Output 'BUSY'; exit
+    if ($item.Name -ieq 'Runner.Worker.exe' -and !$own.ContainsKey([long]$item.ProcessId)) {
+        Write-Output 'BUSY'; exit
+    }
+    if ($item.Name -inotmatch '^codex') { continue }
+
+    if ($item.ProcessId -gt 0) {
+        $binary = $packagePath + [regex]::Escape($item.Name)
+        if ($item.ExecutablePath -is [string]) {
+            $inPackage = $programFiles -and $item.ExecutablePath -imatch ('\A' + $binary + '\z')
+            if ($inPackage -and $packageHelpers.Contains($item.Name)) { continue }
+            if ($item.Name -imatch '\Acodex(?:\.exe)?\z' -and
+                $item.CommandLine -is [string] -and $item.CommandLine -cmatch $serverCommand -and
+                ($inPackage -or ($userProfile -and $item.Name -ieq 'codex.exe' -and
+                    $item.ExecutablePath -imatch $profileCli -and
+                    (Test-ProfileServer $item)))) {
+                continue
+            }
+        }
+
+        if ($programFiles -and [string]::Equals($item.Name, $sandboxServiceBinary,
+            [StringComparison]::OrdinalIgnoreCase) -and $null -eq $item.ExecutablePath) {
+            try {
+                $services = @(Get-CimInstance Win32_Service -Filter "ProcessId = $([uint32]$item.ProcessId)")
+            } catch {
+                Write-Output 'BUSY'; exit
+            }
+            $servicePath = '\A(?:"' + $binary + '"|' + $binary + ')(?:[ \t]|\z)'
+            if ($services.Count -eq 1 -and (Test-ProcessId $services[0].ProcessId) -and
+                $services[0].ProcessId -eq $item.ProcessId -and $services[0].Name -is [string] -and
+                [string]::Equals($services[0].Name, 'CodexSandboxService.OpenAI.Codex',
+                    [StringComparison]::OrdinalIgnoreCase) -and $services[0].State -is [string] -and
+                [string]::Equals($services[0].State, 'Running', [StringComparison]::OrdinalIgnoreCase) -and
+                $services[0].PathName -is [string] -and $services[0].PathName -imatch $servicePath) {
+                continue
+            }
         }
     }
+    Write-Output 'BUSY'; exit
 }
 Write-Output 'CLEAR'
 """
