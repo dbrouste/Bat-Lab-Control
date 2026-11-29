@@ -7,6 +7,7 @@ import yaml
 
 MAIN_GUARD = "github.repository == 'dbrouste/Bat-Lab-Control' && github.ref == 'refs/heads/main'"
 RUNNER_GUARD = MAIN_GUARD + " && contains(fromJSON('[\"schedule\",\"workflow_dispatch\",\"repository_dispatch\",\"push\"]'), github.event_name) && vars.BATLAB_P4_AUTONOMY_ENABLED == 'true'"
+P5_RUNNER_GUARD = MAIN_GUARD + " && contains(fromJSON('[\"schedule\",\"workflow_dispatch\"]'), github.event_name) && vars.BATLAB_P5_FTD01_ENABLED == 'true'"
 
 
 def audit_document(document):
@@ -29,7 +30,10 @@ def audit_document(document):
                 errors.append(job_id + ': unknown execution surface')
             if not dormant:
                 guard = job.get('if', '')
-                if guard != RUNNER_GUARD:
+                p5 = (guard == P5_RUNNER_GUARD and job_id == 'ft-d01'
+                      and set(events) == {'schedule', 'workflow_dispatch'}
+                      and events['workflow_dispatch'] in ('', None, {}))
+                if guard != RUNNER_GUARD and not p5:
                     errors.append(job_id + ': active personal runner requires main and activation gates')
                 if not set(events) <= {'schedule', 'workflow_dispatch', 'repository_dispatch', 'push'}:
                     errors.append(job_id + ': untrusted runner trigger')
