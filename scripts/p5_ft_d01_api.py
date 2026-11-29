@@ -1,4 +1,4 @@
-﻿"""Trusted GitHub, runner and source adapters for the fixed FT-D01 cycle."""
+"""Trusted GitHub, runner and source adapters for the fixed FT-D01 cycle."""
 import base64
 from collections import Counter
 from datetime import datetime
@@ -63,7 +63,8 @@ Write-Output 'CLEAR'
 
 
 class HttpFailure(Exception):
-    def __init__(self, status):
+    def __init__(self, status, repo=None):
+        self.repo = repo
         self.status = status
         super().__init__("GitHub request refused")
 
@@ -228,11 +229,11 @@ class LiveAPI:
         except urllib.error.HTTPError as exc:
             if missing and exc.code == 404:
                 return None
-            raise HttpFailure(exc.code) from None
+            raise HttpFailure(exc.code, repo) from None
         except (urllib.error.URLError, OSError, ValueError) as exc:
             if isinstance(exc, Refused):
                 raise
-            raise HttpFailure(0) from None
+            raise HttpFailure(0, repo) from None
 
     def pages(self, repo, endpoint, key=None, **kwargs):
         join = "&" if "?" in endpoint else "?"
