@@ -185,7 +185,8 @@ class OverdriveConfigurationTests(unittest.TestCase):
         # Every entry point that forwards the quota mode must also forward the
         # expiry in that same env scope. No repository variable is activated here.
         expected = {'autonomous.yml', 'autonomy-campaign.yml', 'autonomy-resume-two.yml',
-                    'chat-command.yml', 'lab-control.yml', 'p4-ten-minute-loop.yml', 'resume-three.yml'}
+                    'chat-command.yml', 'lab-control.yml', 'p4-ten-minute-loop.yml', 'resume-three.yml',
+                    'p5-ft-d01.yml'}
         found = set()
         for workflow in workflows.glob('*.yml'):
             text = workflow.read_text(encoding='utf-8')
