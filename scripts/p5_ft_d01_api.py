@@ -619,8 +619,10 @@ class EvidenceWorker(SourceWorker):
         self.read_only = bool(review)
 
     def probe(self, *, review=False):
-        super().probe(review=review)
-        self.verified = False
+        try:
+            super().probe(review=review)
+        finally:
+            self.verified = False
         upstream = self.directory / "upstream"
         tracker = upstream / "bat_analysis" / "reassignment_tracking.py"
         artifacts = self.artifacts

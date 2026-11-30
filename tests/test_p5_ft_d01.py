@@ -720,6 +720,19 @@ class GitHubAdapterTests(unittest.TestCase):
 
 
 class WorkerLaunchTests(unittest.TestCase):
+    def test_base_probe_cleanup_failure_revokes_verification(self):
+        worker = object.__new__(EvidenceWorker)
+        worker.verified = True
+
+        def base_probe(*, review):
+            worker.verified = True
+            raise PermissionError("fictional canary cleanup failure")
+
+        with patch("scripts.p4_source_worker.SourceWorker.probe", side_effect=base_probe):
+            with self.assertRaises(PermissionError):
+                worker.probe(review=True)
+        self.assertFalse(worker.verified)
+
     def test_upstream_probe_failure_revokes_worker_verification(self):
         worker = object.__new__(EvidenceWorker)
         temporary = tempfile.TemporaryDirectory()
