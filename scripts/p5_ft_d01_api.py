@@ -1,5 +1,6 @@
 """Trusted GitHub, runner and source adapters for the fixed FT-D01 cycle."""
 import base64
+from contextlib import closing
 from collections import Counter
 from datetime import datetime
 import hashlib
@@ -7,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 import urllib.error
@@ -33,7 +35,7 @@ CONTROLLER_FILES = (
     "control_queue/controller.py", "control_queue/schema.py", "ai_quota/runtime.py",
     "ai_quota/provider.py", "ai_quota/engine.py", "ai_quota/example.toml",
     ".github/workflows/p5-ft-d01.yml",
-    "tests/test_p5_ft_d01.py", "tests/test_p5_ft_d01_acceptance.py", "scripts/audit_workflows.py",
+    "tests/test_p5_ft_d01.py", "tests/test_p5_ft_d01_acceptance.py", "tests/test_p5_ft_d01_resume.py", "scripts/audit_workflows.py",
 )
 RUNNER = "NUCBOX_K8"
 RUNNER_ID = 21
@@ -499,6 +501,23 @@ class RunnerWait(Exception):
     pass
 
 
+class ModelCommandFailed(WorkerCommandFailed):
+    """Fixed diagnostics only: never retain model stdout/stderr or command text."""
+
+    def __init__(self, returncode, stderr):
+        self.returncode = returncode
+        text = (stderr or "")[-32768:].lower()
+        markers = {
+            "authentication": ("unauthorized", "authentication", "401", "sign in", "login"),
+            "quota": ("usage limit", "rate limit", "quota", "429"),
+            "configuration": ("invalid config", "error parsing", "unexpected argument", "unsupported", "not supported"),
+            "transport": ("stream disconnected", "connection", "network", "502", "503"),
+            "isolation": ("access is denied", "permission denied", "sandbox"),
+        }
+        self.diagnostics = [key for key, values in markers.items() if any(v in text for v in values)]
+        super().__init__("isolated FT-D01 model command failed")
+
+
 class EvidenceWorker(SourceWorker):
     """Use the original MXC worker with one additional read grant."""
 
@@ -562,7 +581,7 @@ print('UPSTREAM_READ')
         result = subprocess.run(command, input=prompt, cwd=self.repo, env=self.env,
                                 capture_output=True, text=True, encoding="utf-8", timeout=timeout)
         if result.returncode:
-            raise WorkerCommandFailed("isolated FT-D01 model command failed")
+            raise ModelCommandFailed(result.returncode, result.stderr)
         return Path(output).read_text(encoding="utf-8-sig").strip()
 
 
@@ -629,6 +648,49 @@ class LiveAPI:
         worker = EvidenceWorker(source, directory)
         worker.env["QT_QPA_PLATFORM"] = "offscreen"
         return worker
+
+    def reconcile_attempt(self, directory):
+        """Read-only proof for the single legacy generation; runner() ran first."""
+        if checked_stat(directory / "generation.txt").st_size != 0:
+            raise Refused("legacy generation output changed")
+        database = self.quota().database
+        checked_stat(Path(database))
+        with closing(sqlite3.connect(Path(database).as_uri() + "?mode=ro", uri=True)) as db:
+            rows = db.execute("SELECT id,finished,outcome FROM sessions WHERE task='FT-D01:generation'").fetchall()
+            active = db.execute("SELECT COUNT(*) FROM sessions WHERE finished IS NULL").fetchone()[0]
+        if len(rows) != 1 or active or rows[0][1] is None or rows[0][2] != "failure":
+            raise Refused("legacy reservation not unambiguously closed in failure")
+        # Refuse any remaining associated process, its descendants, or unrelated
+        # Python worker. Exclude only this controller's own proven ancestry.
+        program = r'''
+$ErrorActionPreference = 'Stop'
+$items = @(Get-CimInstance Win32_Process)
+$own = @{}; $cursor = [long]$PID
+while ($cursor -ne 0) {
+    if ($own.ContainsKey($cursor)) { throw 'ancestry cycle' }
+    $row = @($items | Where-Object { $_.ProcessId -eq $cursor })
+    if ($row.Count -ne 1) { throw 'ancestry unavailable' }
+    $own[$cursor] = $true; $cursor = [long]$row[0].ParentProcessId
+}
+$attempt = 'ATTEMPT_ID'
+foreach ($item in $items) {
+    if ($own.ContainsKey([long]$item.ProcessId)) { continue }
+    if (($item.CommandLine -and $item.CommandLine.IndexOf($attempt, [StringComparison]::OrdinalIgnoreCase) -ge 0) -or
+        $item.Name -match '\Apython(?:w|3(?:\.[0-9]+)?)?\.exe\z') { Write-Output 'BUSY'; exit }
+}
+Write-Output 'CLEAR'
+'''
+        if not re.fullmatch("[0-9a-f]{32}", directory.name):
+            raise Refused("invalid legacy attempt")
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-Command",
+                                 program.replace("ATTEMPT_ID", directory.name)],
+                                capture_output=True, text=True, timeout=30,
+                                env={**os.environ, "PSModulePath": str(shell.parent / "Modules")})
+        if result.returncode or result.stdout.strip() != "CLEAR":
+            raise Refused("legacy descendants not verified stopped")
+        return {"reservation": rows[0][0], "finished": rows[0][1], "outcome": "failure",
+                "descendants": "stopped", "remote": "absent"}
 
     def request(self, repo, endpoint, *, method="GET", data=None, policy=False, missing=False,
                 graphql=False):

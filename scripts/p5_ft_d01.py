@@ -1,5 +1,6 @@
 """One bounded shared-queue cycle for FT-D01."""
 import os
+import json
 import re
 import subprocess
 import time
@@ -7,7 +8,7 @@ import uuid
 
 from ai_quota import runtime
 from ai_quota.engine import Decision, Snapshot, decide
-from control_queue.development import DevelopmentQueue, cycle_lock
+from control_queue.development import DevelopmentQueue, cycle_lock, resume_fingerprint
 from control_queue.schema import strict_json
 from scripts.p4_source_worker import IsolationUnavailable, WorkerCommandFailed
 from scripts.p5_ft_d01_acceptance import CASE_CONTRACT, HARNESS_SOURCE, accept, receipt_matches
@@ -87,6 +88,26 @@ class Cycle:
 
     def stop(self, reason):
         self.save("BLOCKED_HUMAN", reason=reason)
+
+    def failure(self, exc, operation, directory=None):
+        # No exception message, argv, stdout or stderr can enter this receipt.
+        receipt = {"version": 1, "operation": operation, "stage": self.stage,
+                   "exception": type(exc).__name__[:64],
+                   "generations": self.e.get("generations", 0)}
+        code = getattr(exc, "returncode", None)
+        if type(code) is int:
+            receipt["exit_code"] = code
+        if isinstance(exc, OSError):
+            receipt["errno"] = exc.errno
+            receipt["winerror"] = getattr(exc, "winerror", None)
+        from scripts.p5_ft_d01_api import ModelCommandFailed
+        if isinstance(exc, ModelCommandFailed):
+            receipt["diagnostics"] = exc.diagnostics
+        directory = directory or self.workdir()
+        check_directory(directory, anchor=self.state)
+        with (directory / "failure.json").open("x", encoding="utf-8") as stream:
+            json.dump(receipt, stream, sort_keys=True)
+        self.save(failure={"directory": directory.name, **receipt})
 
     def preflight(self):
         self.api.authorize()
@@ -185,7 +206,11 @@ class Cycle:
                                observation=not self.api.quota_active()):
             self.save(**{count: self.e.get(count, 0) + 1})
             output = directory / ("review.json" if review else "generation.txt")
-            result = worker.generate(prompt, output, review=review)
+            try:
+                result = worker.generate(prompt, output, review=review)
+            except Exception as exc:
+                self.failure(exc, "review" if review else "generation", directory)
+                raise
             output.unlink(missing_ok=True)
             return result
 
@@ -474,6 +499,9 @@ class Cycle:
                     break
                 if stage in {None, "repair"}:
                     candidate = self.generate(baseline, candidate)
+                    if self.e.get("resume_once"):
+                        self.stop("single recovery candidate registered; no further recovery cycles authorized")
+                        return
                 if self.e["candidate_stage"] in {"test", "review"}:
                     self.test_and_review(baseline, candidate)
             else:
@@ -481,7 +509,7 @@ class Cycle:
         self.publish(baseline, candidate)
 
 
-def run_cycle(api=None):
+def run_cycle(api=None, *, resume_request=None):
     """Run exactly one fixed FT-D01 cycle using the shared development lock."""
     api = LiveAPI() if api is None else api
     trusted_state = api.state()
@@ -503,6 +531,34 @@ def run_cycle(api=None):
                 queue.event(db, TASK_ID, "REFUSED", {"reason": "task definition collision"}, time.time())
             return "DEFINITION_COLLISION"
         record = queue.get(TASK_ID)
+        if resume_request is not None:
+            try:
+                cycle = Cycle(api, queue, state, record["evidence"])
+                if (type(resume_request) is not dict or set(resume_request) != {"expected", "attempt", "source"}
+                        or any(not isinstance(resume_request[k], str) for k in resume_request)
+                        or not re.fullmatch("[0-9a-f]{64}", resume_request["expected"])
+                        or not re.fullmatch("[0-9a-f]{64}", resume_request["source"])
+                        or not re.fullmatch("[0-9a-f]{32}", resume_request["attempt"])
+                        or resume_fingerprint(record) != resume_request["expected"]):
+                    raise Refused("resume request or expected state differs")
+                cycle.preflight()
+                cycle.quota_preflight()
+                baseline = cycle.restore("baseline_dir", cycle.e["baseline"])
+                directory = state / TASK_ID / resume_request["attempt"]
+                partial = cycle.staged_files(directory / "source")
+                patch_paths(hashes(baseline), hashes(partial))
+                from control_queue.schema import digest
+                if (digest(hashes(partial)) != resume_request["source"]
+                        or api.base() != cycle.e["base"] or api.ref_target() != (None, None)):
+                    raise Refused("resume source or remote state differs")
+                proof = api.reconcile_attempt(directory)
+                queue.resume_ft_d01(resume_request["expected"],
+                                    {**resume_request, "at": time.time(), "candidate_only": True,
+                                     "reconciled": proof})
+                record = queue.get(TASK_ID)
+            except (Exception, runtime.QuotaDeferred):
+                # Failed reconciliation never changes the terminal record.
+                return "RESUME_REFUSED"
         if record["state"] in TERMINAL:
             return record["state"]
         cycle = Cycle(api, queue, state, record["evidence"])
@@ -521,17 +577,33 @@ def run_cycle(api=None):
                 cycle.save(started=time.time())
             cycle.execute()
         except runtime.QuotaDeferred as exc:
-            cycle.wait("WAITING_FOR_QUOTA", "quota admission deferred", exc.decision.retry_at or 0)
-        except (RunnerWait, IsolationUnavailable):
-            cycle.wait("WAITING_FOR_RUNNER", "runner or MXC source boundary unavailable")
-        except (subprocess.TimeoutExpired, KeyboardInterrupt, SystemExit):
+            if cycle.e.get("resume_once"):
+                cycle.failure(exc, "quota")
+                cycle.stop("single recovery quota admission deferred; no automatic retry")
+            else:
+                cycle.wait("WAITING_FOR_QUOTA", "quota admission deferred", exc.decision.retry_at or 0)
+        except (RunnerWait, IsolationUnavailable) as exc:
+            if cycle.e.get("resume_once"):
+                cycle.failure(exc, "isolation_or_runner")
+                cycle.stop("single recovery runner unavailable; no automatic retry")
+            else:
+                cycle.wait("WAITING_FOR_RUNNER", "runner or MXC source boundary unavailable")
+        except (subprocess.TimeoutExpired, KeyboardInterrupt, SystemExit) as exc:
+            if not cycle.e.get("failure"):
+                cycle.failure(exc, "cycle")
             cycle.stop("worker termination unverified; reconcile descendants and quota")
         except HttpFailure as exc:
+            if cycle.e.get("resume_once") and not cycle.e.get("failure"):
+                cycle.failure(exc, "github")
             repository = exc.repo if exc.repo in {"dbrouste/Bat-Lab-Control", "dbrouste/Bat-Acoustic-Analyser", "dbrouste/bat_full_spectrum_processing"} else "unknown repository"
             cycle.stop("remote write unconfirmed; reconcile stable branch and exact content" if cycle.e.get("intent") else f"GitHub request failed: {repository}; HTTP {exc.status}")
         except Refused as exc:
+            if cycle.e.get("resume_once") and not cycle.e.get("failure"):
+                cycle.failure(exc, "contract")
             cycle.stop(str(exc))
-        except Exception:
+        except Exception as exc:
+            if not cycle.e.get("failure"):
+                cycle.failure(exc, "cycle")
             cycle.stop("remote write unconfirmed; reconcile stable branch and exact content"
                        if cycle.e.get("intent") else "controller operation failed; inspect fixed stage")
         return cycle.stage

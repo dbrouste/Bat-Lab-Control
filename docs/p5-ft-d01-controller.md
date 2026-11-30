@@ -112,3 +112,34 @@ expected commit and exact recorded patch before taking action. A changed
 base or head requires renewed tests and independent review. Terminal records
 stay terminal across workflow invocations. Leave other development tasks and
 quota reservations alone during FT-D01 reconciliation.
+
+### Explicit single recovery of the legacy FT-D01 generation
+
+For the legacy `BLOCKED_HUMAN` failure before any candidate, the trusted operator
+may set repository variable `BATLAB_P5_FTD01_RESUME` to a JSON object with three
+fields: `expected` (the complete queue record's `resume_fingerprint`), `attempt`
+(the original 32-hex directory identity), and `source` (the `digest` of the
+partial staged source hashes). Dispatch the existing workflow on protected main
+after the fix is deployed. No command, path or prompt can be supplied.
+
+Under the shared lock, the controller verifies unchanged state and source,
+baseline integrity, unchanged target base, absent reserved branch/PR, closed
+failed reservation, no active reservation, runner availability and stopped
+workers. A compare-and-swap transition preserves all counters, receipts and
+journal entries and adds a durable `resume_once` marker. It is limited to the
+first legacy generation with the original generic failure and no candidate or
+publication. Any mismatch refuses the transition. Clear the repository variable
+after observing the result; stale requests cannot authorize another generation.
+
+The recovery cycle performs at most one generation with normal admission,
+`ai_session` and MXC isolation. It stops in `BLOCKED_HUMAN` immediately after
+registering a candidate, or on failure/deferral, without tests, review, repair or
+publication of that candidate. Subsequent workflow invocations remain terminal.
+An explicit later authorization is required to process the saved candidate.
+
+Local `failure.json` receipts contain only the fixed operation/stage, exception
+type, generation count, numeric exit/OS error codes and recognized diagnostic
+categories. The queue stores their directory and the same bounded metadata.
+They never contain exception messages, command lines, prompts or raw streams.
+The isolated worker's stderr is classified in memory and discarded. A timeout
+continues to preserve the uncertain quota reservation for reconciliation.

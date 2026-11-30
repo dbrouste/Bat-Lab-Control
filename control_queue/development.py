@@ -5,6 +5,7 @@ OS lock for the entire cycle, including publication and supervision operations.
 """
 from contextlib import contextmanager
 import json
+import hashlib
 import os
 from pathlib import Path
 import time
@@ -15,6 +16,10 @@ from .schema import digest
 STATES = frozenset(("PENDING", "READY", "RUNNING", "TESTING", "REPAIRING",
                     "REVIEWING", "WAITING_FOR_QUOTA", "WAITING_FOR_RUNNER",
                     "BLOCKED_HUMAN", "COMPLETED", "FAILED"))
+
+
+def resume_fingerprint(record):
+    return hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
 
 
 class DevelopmentQueue(Queue):
@@ -91,6 +96,27 @@ class DevelopmentQueue(Queue):
         # processes alive; never restart an uncertain AI worker automatically.
         with self.transaction() as db:
             db.execute("UPDATE development_tasks SET state='BLOCKED_HUMAN',last_error='interrupted worker; verify descendants and quota reservation' WHERE state IN ('RUNNING','TESTING','REPAIRING','REVIEWING')")
+
+    def resume_ft_d01(self, expected, reconciliation):
+        """One explicit CAS transition, called only under the shared cycle lock."""
+        with self.transaction() as db:
+            row = db.execute("SELECT * FROM development_tasks WHERE id='FT-D01'").fetchone()
+            record = dict(row) if row else {}
+            for key in ("definition", "evidence"):
+                if key in record:
+                    record[key] = json.loads(record[key])
+            evidence = record.get("evidence", {})
+            if (resume_fingerprint(record) != expected or record.get("state") != "BLOCKED_HUMAN"
+                    or record.get("last_error") != "controller operation failed; inspect fixed stage"
+                    or evidence.get("generations") != 1
+                    or any(evidence.get(k) for k in ("candidate", "reviews", "intent", "pr", "head", "publications", "resume_once"))):
+                raise ValueError("FT-D01 resume state changed or is ambiguous")
+            if db.execute("SELECT 1 FROM development_tasks WHERE state IN ('RUNNING','TESTING','REPAIRING','REVIEWING')").fetchone():
+                raise ValueError("shared development worker busy")
+            evidence["resume_once"] = reconciliation
+            db.execute("UPDATE development_tasks SET state='READY',evidence=? WHERE id='FT-D01'",
+                       (json.dumps(evidence, sort_keys=True),))
+            self.event(db, "FT-D01", "RESUME_ONCE", reconciliation, time.time())
 
 
 @contextmanager
