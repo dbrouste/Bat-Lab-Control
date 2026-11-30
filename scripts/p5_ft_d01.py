@@ -115,9 +115,14 @@ class Cycle:
             "legacy descendants not verified stopped": "descendants_uncertain",
             "legacy reservation not unambiguously closed in failure": "reservations_uncertain",
             "shared development worker busy": "development_busy",
+            "FT-D01 test state changed or is ambiguous": "task_changed",
+            "test request or expected state differs": "request_changed",
+            "FT-D01 bounded cycle deadline expired": "task_deadline",
+            "quota mode or active reservation refused": "quota_busy",
+            "test source or remote state differs": "remote_changed",
         }
         data = {"version": 1, "phase": phase, "exception": type(exc).__name__[:64]}
-        if isinstance(exc, (Refused, RunnerWait)):
+        if isinstance(exc, (Refused, RunnerWait, ValueError)):
             data["reason"] = reasons.get(str(exc), "other_fixed_refusal")
         if isinstance(exc, HttpFailure):
             data["http_status"] = exc.status if type(exc.status) is int and 0 <= exc.status <= 599 else 0

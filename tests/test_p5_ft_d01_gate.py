@@ -261,3 +261,12 @@ class GateTests(unittest.TestCase):
             data=json.loads(db.execute("SELECT detail FROM journal WHERE kind='TEST_REFUSED' ORDER BY seq DESC LIMIT 1").fetchone()[0])
         self.assertEqual(data['receipt_error'],'OSError')
         self.assertNotIn('SECRET',json.dumps(data))
+
+    def test_claim_value_errors_distinguish_contention_from_changed_state(self):
+        for message,reason in [('shared development worker busy','development_busy'),('FT-D01 test state changed or is ambiguous','task_changed')]:
+            with patch.object(DevelopmentQueue,'test_ft_d01',side_effect=ValueError(message)):
+                self.assertEqual(run_cycle(self.api,test_request=self.expected),'TEST_REFUSED')
+            with self.queue.transaction() as db:
+                data=json.loads(db.execute("SELECT detail FROM journal WHERE kind='TEST_REFUSED' ORDER BY seq DESC LIMIT 1").fetchone()[0])
+            self.assertEqual((data['phase'],data['reason']),('claim',reason))
+        self.assertEqual(self.queue.get('FT-D01'),self.before)
