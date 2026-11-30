@@ -154,6 +154,33 @@ class GateTests(unittest.TestCase):
         self.assertEqual(run_cycle(self.api,test_request='x'*300),'BLOCKED_HUMAN')
         self.assertEqual(self.api.calls,[])
 
+    def test_json_null_or_scalars_never_fall_through_to_normal_execution(self):
+        self.queue.update('FT-D01','READY')
+        for request in ('null','[]','true','42','"other"'):
+            with patch.object(Cycle,'execute',side_effect=AssertionError('no fallthrough')):
+                self.assertEqual(run_cycle(self.api,resume_request=request),'REQUEST_REFUSED')
+        self.assertEqual(self.api.calls,[])
+
+    def test_successful_review_close_failure_never_registers_approval(self):
+        from test_p5_ft_d01 import Worker
+        with patch.object(Worker,'close',side_effect=OSError('private')):
+            self.assertEqual(run_cycle(self.api,test_request=self.expected),'BLOCKED_HUMAN')
+        e=self.queue.get('FT-D01')['evidence']
+        self.assertNotEqual(e['candidate_stage'],'approved')
+        self.assertFalse(e.get('reviewed'))
+
+    def test_original_snapshot_drift_after_review_never_registers_approval(self):
+        original=Cycle.test_and_review
+        def validate(cycle,baseline,files):
+            original(cycle,baseline,files)
+            path=self.root/'FT-D01'/self.before['evidence']['candidate_dir']/'receipt/bat_analyser/window.py'
+            path.write_text('# late drift')
+        with patch.object(Cycle,'test_and_review',validate):
+            self.assertEqual(run_cycle(self.api,test_request=self.expected),'BLOCKED_HUMAN')
+        e=self.queue.get('FT-D01')['evidence']
+        self.assertNotEqual(e['candidate_stage'],'approved')
+        self.assertFalse(e.get('reviewed'))
+
     def test_request_drift_remote_ambiguity_and_deadline_refuse(self):
         self.assertEqual(run_cycle(self.api,test_request='0'*64),'TEST_REFUSED')
         self.api.head = 'a'*40

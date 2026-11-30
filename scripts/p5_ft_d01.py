@@ -92,6 +92,8 @@ class Cycle:
 
     def fail_stop(self, exc, operation, reason):
         """Receipt storage must never decide whether the task stays in flight."""
+        if self.e.get("test_once") and self.e.get("candidate_stage") == "approved":
+            self.e.update(candidate_stage="reviewed_pending", reviewed=False)
         try:
             if not self.e.get("failure"):
                 self.failure(exc, operation)
@@ -382,8 +384,12 @@ class Cycle:
             if not review_approved(review):
                 self.save(candidate_stage="repair", repair_reason="review", reviewed=False)
                 return
-            self.save(candidate_stage="approved", reviewed=True, reviewed_dir=directory.name, patch=hashes(
-                {path: files[path] for path in changed}))
+            patch = hashes({path: files[path] for path in changed})
+            if self.e.get("test_once"):
+                self.save(candidate_stage="reviewed_pending", reviewed=False,
+                          review_pending={"directory": directory.name, "patch": patch})
+            else:
+                self.save(candidate_stage="approved", reviewed=True, reviewed_dir=directory.name, patch=patch)
         finally:
             if sys.exc_info()[0] is not None:
                 try:
@@ -392,6 +398,8 @@ class Cycle:
                     pass
             else:
                 worker.close()
+        if self.e.get("test_once"):
+            unchanged()
 
     def remark(self, key, text):
         if not self.e.get(key):
@@ -622,6 +630,8 @@ def run_cycle(api=None, *, resume_request=None, test_request=None):
                 resume_request = strict_json(resume_request)
             except (ValueError, RecursionError):
                 return "REQUEST_REFUSED"
+            if type(resume_request) is not dict:
+                return "REQUEST_REFUSED"
         if test_request is not None:
             claimed = False
             try:
@@ -705,9 +715,13 @@ def run_cycle(api=None, *, resume_request=None, test_request=None):
                     cycle.test_and_review(baseline, candidate)
                 cycle.restore("baseline_dir", cycle.e["baseline"])
                 cycle.restore("candidate_dir", cycle.e["candidate"])
-                cycle.stop("FT-D01 candidate validated; awaiting FT-D01-PR"
-                           if cycle.e.get("candidate_stage") == "approved"
-                           else "FT-D01 validation failed; inspect test/review receipts")
+                if cycle.e.get("candidate_stage") == "reviewed_pending":
+                    pending = cycle.e["review_pending"]
+                    cycle.save("BLOCKED_HUMAN", reason="FT-D01 candidate validated; awaiting FT-D01-PR",
+                               candidate_stage="approved", reviewed=True, reviewed_dir=pending["directory"],
+                               patch=pending["patch"], review_pending=None)
+                else:
+                    cycle.stop("FT-D01 validation failed; inspect test/review receipts")
             else:
                 cycle.execute()
         except runtime.QuotaDeferred as exc:
