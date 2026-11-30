@@ -197,6 +197,15 @@ class ResumeTests(unittest.TestCase):
         rows[-3] = row(3,5,20)
         self.assertFalse(recovery_quiescent(snapshot, 10))
 
+    def test_preexisting_orphan_with_reused_parent_is_not_a_generation_descendant(self):
+        def row(pid,parent,born):
+            return dict(pid=pid,parent=parent,born=born,name='synthetic.exe',associated=False)
+        snapshot={'own':2,'items':[row(1,99,1),row(2,1,30),row(3,4,5),row(4,1,20),row(5,3,21)]}
+        self.assertTrue(recovery_quiescent(snapshot,10))
+        snapshot['items'][-1]['born']=15  # The same ambiguity on a new child is refused.
+        snapshot['items'][-1]['parent']=4
+        self.assertFalse(recovery_quiescent(snapshot,10))
+
     def test_evidence_worker_retains_existing_signature_and_discards_raw_streams(self):
         worker = object.__new__(EvidenceWorker)
         worker.verified, worker.cli, worker.repo, worker.env = True, 'codex', self.root, {}

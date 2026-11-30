@@ -560,6 +560,10 @@ def recovery_quiescent(snapshot, started):
                     break
                 return False
             if parent["born"] >= row["born"]:
+                if row["born"] < started:
+                    # Its original parent exited and this PID was reused. The
+                    # pre-admission process is an old orphan, not a turn child.
+                    break
                 return False
             row = parent
     return True
