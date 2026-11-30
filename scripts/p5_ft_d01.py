@@ -1,13 +1,15 @@
 """One bounded shared-queue cycle for FT-D01."""
 import os
+import json
 import re
+import sys
 import subprocess
 import time
 import uuid
 
 from ai_quota import runtime
 from ai_quota.engine import Decision, Snapshot, decide
-from control_queue.development import DevelopmentQueue, cycle_lock
+from control_queue.development import DevelopmentQueue, cycle_lock, resume_fingerprint
 from control_queue.schema import strict_json
 from scripts.p4_source_worker import IsolationUnavailable, WorkerCommandFailed
 from scripts.p5_ft_d01_acceptance import CASE_CONTRACT, HARNESS_SOURCE, accept, receipt_matches
@@ -87,6 +89,45 @@ class Cycle:
 
     def stop(self, reason):
         self.save("BLOCKED_HUMAN", reason=reason)
+
+    def fail_stop(self, exc, operation, reason):
+        """Receipt storage must never decide whether the task stays in flight."""
+        try:
+            if not self.e.get("failure"):
+                self.failure(exc, operation)
+        except Exception:
+            pass
+        finally:
+            self.stop(reason)
+
+    def failure(self, exc, operation, directory=None, *, cleanup_error=None):
+        # No exception message, argv, stdout or stderr can enter this receipt.
+        receipt = {"version": 1, "operation": operation, "stage": self.stage,
+                   "exception": type(exc).__name__[:64],
+                   "generations": self.e.get("generations", 0)}
+        code = getattr(exc, "returncode", None)
+        if type(code) is int and -(2**31) <= code < 2**32:
+            receipt["exit_code"] = code
+        def numeric(value):
+            return value if type(value) is int and -(2**31) <= value < 2**32 else None
+        if isinstance(exc, OSError):
+            receipt["errno"] = numeric(exc.errno)
+            receipt["winerror"] = numeric(getattr(exc, "winerror", None))
+        if cleanup_error is not None:
+            receipt["output_cleanup_errno"] = numeric(cleanup_error.errno)
+            receipt["output_cleanup_winerror"] = numeric(getattr(cleanup_error, "winerror", None))
+            receipt["output_confined"] = True
+        from scripts.p5_ft_d01_api import ModelCommandFailed
+        if isinstance(exc, ModelCommandFailed):
+            receipt["diagnostics"] = exc.diagnostics
+        directory = directory or self.workdir()
+        check_directory(directory, anchor=self.state)
+        try:
+            with (directory / "failure.json").open("x", encoding="utf-8") as stream:
+                json.dump(receipt, stream, sort_keys=True)
+        except OSError as error:
+            receipt["receipt_io_error"] = type(error).__name__[:64]
+        self.save(failure={"directory": directory.name, **receipt})
 
     def preflight(self):
         self.api.authorize()
@@ -184,10 +225,30 @@ class Cycle:
                                quota=self.quota, snapshot=snap,
                                observation=not self.api.quota_active()):
             self.save(**{count: self.e.get(count, 0) + 1})
-            output = directory / ("review.json" if review else "generation.txt")
-            result = worker.generate(prompt, output, review=review)
-            output.unlink(missing_ok=True)
-            return result
+            # CLI final messages are private host output, never source/receipt
+            # artifacts. MXC denies this home even to a writable model worker.
+            private = directory / "codex-home"
+            private.mkdir(exist_ok=True)
+            check_directory(private, anchor=self.state)
+            output = private / ("review.json" if review else "generation.txt")
+            returned = False
+            try:
+                result = worker.generate(prompt, output, review=review)
+                returned = True
+                output.unlink(missing_ok=True)
+                return result
+            except BaseException as exc:
+                cleanup_error = exc if returned and isinstance(exc, OSError) else None
+                try:
+                    output.unlink(missing_ok=True)
+                except OSError as error:
+                    cleanup_error = error  # Confined outside all source exports.
+                try:
+                    self.failure(exc, "review" if review else "generation", directory,
+                                 cleanup_error=cleanup_error)
+                except Exception:
+                    pass  # Never mask an uncertain timeout before admission sees it.
+                raise
 
     def generate(self, baseline, previous):
         self.quota_preflight()
@@ -229,7 +290,13 @@ class Cycle:
                       repair_reason="ci" if repeats_failed_head else "incomplete")
             return files
         finally:
-            worker.close()
+            if sys.exc_info()[0] is not None:
+                try:
+                    worker.close()
+                except Exception:
+                    pass  # Preserve the original uncertain-worker exception.
+            else:
+                worker.close()
 
     def test_and_review(self, baseline, files):
         if self.e["candidate_stage"] == "review":
@@ -474,6 +541,9 @@ class Cycle:
                     break
                 if stage in {None, "repair"}:
                     candidate = self.generate(baseline, candidate)
+                    if self.e.get("resume_once"):
+                        self.stop("single recovery candidate registered; no further recovery cycles authorized")
+                        return
                 if self.e["candidate_stage"] in {"test", "review"}:
                     self.test_and_review(baseline, candidate)
             else:
@@ -481,7 +551,7 @@ class Cycle:
         self.publish(baseline, candidate)
 
 
-def run_cycle(api=None):
+def run_cycle(api=None, *, resume_request=None):
     """Run exactly one fixed FT-D01 cycle using the shared development lock."""
     api = LiveAPI() if api is None else api
     trusted_state = api.state()
@@ -503,15 +573,52 @@ def run_cycle(api=None):
                 queue.event(db, TASK_ID, "REFUSED", {"reason": "task definition collision"}, time.time())
             return "DEFINITION_COLLISION"
         record = queue.get(TASK_ID)
+        resumed = False
+        if record["state"] in IN_FLIGHT and record["evidence"].get("resume_once"):
+            cycle = Cycle(api, queue, state, record["evidence"])
+            cycle.fail_stop(InterruptedError(), "interrupted_recovery",
+                            "interrupted single recovery; reconcile descendants and quota; no automatic retry")
+            return cycle.stage
+        if resume_request is not None:
+            try:
+                cycle = Cycle(api, queue, state, record["evidence"])
+                if (type(resume_request) is not dict or set(resume_request) != {"expected", "attempt", "source"}
+                        or any(not isinstance(resume_request[k], str) for k in resume_request)
+                        or not re.fullmatch("[0-9a-f]{64}", resume_request["expected"])
+                        or not re.fullmatch("[0-9a-f]{64}", resume_request["source"])
+                        or not re.fullmatch("[0-9a-f]{32}", resume_request["attempt"])
+                        or resume_fingerprint(record) != resume_request["expected"]):
+                    raise Refused("resume request or expected state differs")
+                cycle.preflight()
+                cycle.quota_preflight()
+                baseline = cycle.restore("baseline_dir", cycle.e["baseline"])
+                directory = state / TASK_ID / resume_request["attempt"]
+                partial = cycle.staged_files(directory / "source")
+                patch_paths(hashes(baseline), hashes(partial))
+                from control_queue.schema import digest
+                if (digest(hashes(partial)) != resume_request["source"]
+                        or api.base() != cycle.e["base"] or api.ref_target() != (None, None)):
+                    raise Refused("resume source or remote state differs")
+                proof = api.reconcile_attempt(directory)
+                if digest(hashes(cycle.staged_files(directory / "source"))) != resume_request["source"]:
+                    raise Refused("partial source moved during reconciliation")
+                queue.resume_ft_d01(resume_request["expected"],
+                                    {**resume_request, "at": time.time(), "candidate_only": True,
+                                     "reconciled": proof})
+                record = queue.get(TASK_ID)
+                resumed = True
+            except (Exception, runtime.QuotaDeferred):
+                # Failed reconciliation never changes the terminal record.
+                return "RESUME_REFUSED"
         if record["state"] in TERMINAL:
             return record["state"]
         cycle = Cycle(api, queue, state, record["evidence"])
-        if record["state"] in IN_FLIGHT:
+        if record["state"] in IN_FLIGHT and not resumed:
             cycle.stop("interrupted FT-D01; reconcile descendants, quota and remote intent")
             return cycle.stage
         if record["retry_at"] > time.time():
             return record["state"]
-        if not queue.claim(lambda task: task["id"] == TASK_ID):
+        if not resumed and not queue.claim(lambda task: task["id"] == TASK_ID):
             with queue.transaction() as db:
                 queue.event(db, TASK_ID, "REFUSED", {"reason": "shared development worker busy"},
                             time.time())
@@ -521,17 +628,30 @@ def run_cycle(api=None):
                 cycle.save(started=time.time())
             cycle.execute()
         except runtime.QuotaDeferred as exc:
-            cycle.wait("WAITING_FOR_QUOTA", "quota admission deferred", exc.decision.retry_at or 0)
-        except (RunnerWait, IsolationUnavailable):
-            cycle.wait("WAITING_FOR_RUNNER", "runner or MXC source boundary unavailable")
-        except (subprocess.TimeoutExpired, KeyboardInterrupt, SystemExit):
-            cycle.stop("worker termination unverified; reconcile descendants and quota")
+            if cycle.e.get("resume_once"):
+                cycle.fail_stop(exc, "quota", "single recovery quota admission deferred; no automatic retry")
+            else:
+                cycle.wait("WAITING_FOR_QUOTA", "quota admission deferred", exc.decision.retry_at or 0)
+        except (RunnerWait, IsolationUnavailable) as exc:
+            if cycle.e.get("resume_once"):
+                cycle.fail_stop(exc, "isolation_or_runner", "single recovery runner unavailable; no automatic retry")
+            else:
+                cycle.wait("WAITING_FOR_RUNNER", "runner or MXC source boundary unavailable")
+        except (subprocess.TimeoutExpired, KeyboardInterrupt, SystemExit) as exc:
+            cycle.fail_stop(exc, "cycle", "worker termination unverified; reconcile descendants and quota")
         except HttpFailure as exc:
             repository = exc.repo if exc.repo in {"dbrouste/Bat-Lab-Control", "dbrouste/Bat-Acoustic-Analyser", "dbrouste/bat_full_spectrum_processing"} else "unknown repository"
-            cycle.stop("remote write unconfirmed; reconcile stable branch and exact content" if cycle.e.get("intent") else f"GitHub request failed: {repository}; HTTP {exc.status}")
+            reason = "remote write unconfirmed; reconcile stable branch and exact content" if cycle.e.get("intent") else f"GitHub request failed: {repository}; HTTP {exc.status}"
+            if cycle.e.get("resume_once"):
+                cycle.fail_stop(exc, "github", reason)
+            else:
+                cycle.stop(reason)
         except Refused as exc:
-            cycle.stop(str(exc))
-        except Exception:
-            cycle.stop("remote write unconfirmed; reconcile stable branch and exact content"
-                       if cycle.e.get("intent") else "controller operation failed; inspect fixed stage")
+            if cycle.e.get("resume_once"):
+                cycle.fail_stop(exc, "contract", str(exc))
+            else:
+                cycle.stop(str(exc))
+        except Exception as exc:
+            cycle.fail_stop(exc, "cycle", "remote write unconfirmed; reconcile stable branch and exact content"
+                            if cycle.e.get("intent") else "controller operation failed; inspect fixed stage")
         return cycle.stage

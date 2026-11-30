@@ -50,6 +50,7 @@ jobs:
           GH_P4_CONTROL_TOKEN: ${{ github.token }}
           GH_P4_POLICY_READ_TOKEN: ${{ secrets.GH_P4_POLICY_READ_TOKEN }}
           GH_P5_ANALYSER_TOKEN: ${{ secrets.BATLAB_PUSH_TOKEN }}
+          BATLAB_P5_FTD01_RESUME: ${{ vars.BATLAB_P5_FTD01_RESUME }}
         run: |
           $ErrorActionPreference = 'Stop'
           $python = $env:BATLAB_P5_PYTHON
