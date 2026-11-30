@@ -98,6 +98,7 @@ def observe(worker, source, mode):
     directory = Path(tempfile.mkdtemp(prefix="observe-", dir=temp))
     output = directory / "observation.json"
     uncertain = False
+    failed = False
     try:
         # This returns only after the MXC command exits successfully at OS level.
         worker.run_observation([sys.executable, "-I", "-B", source / HARNESS,
@@ -114,17 +115,26 @@ def observe(worker, source, mode):
                           parse_float=finite_float, parse_constant=reject_constant)
     except (subprocess.TimeoutExpired, KeyboardInterrupt, SystemExit):
         uncertain = True
+        failed = True
         raise
     except (OSError, ValueError, RecursionError) as exc:
+        failed = True
         raise WorkerCommandFailed("missing or invalid FT-D01 " + mode + " artifact") from exc
+    except BaseException:
+        failed = True
+        raise
     finally:
         if not uncertain:
-            check_directory(temp, anchor=anchor)
-            # rmtree on Windows removes directory junctions without following them.
-            if directory.is_symlink():
-                directory.unlink()
-            else:
-                shutil.rmtree(directory, ignore_errors=False)
+            try:
+                check_directory(temp, anchor=anchor)
+                # rmtree on Windows removes junctions without following them.
+                if directory.is_symlink():
+                    directory.unlink()
+                else:
+                    shutil.rmtree(directory, ignore_errors=False)
+            except Exception:
+                if not failed:
+                    raise
 
 
 def validate_reference(rows):

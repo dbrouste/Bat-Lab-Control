@@ -321,6 +321,19 @@ class GateTests(unittest.TestCase):
         worker.artifacts=self.root/'other-artifacts';worker.artifacts.mkdir()
         with self.assertRaises(WorkerCommandFailed):observe(worker,source,'reference')
 
+    def test_observation_cleanup_does_not_mask_child_exit(self):
+        from types import SimpleNamespace
+        from scripts.p5_ft_d01_acceptance import observe
+        from scripts.p5_ft_d01_api import ObservationCommandFailed
+        source=self.root/'cleanup'/'source';source.mkdir(parents=True)
+        artifacts=source.parent/'observations';artifacts.mkdir()
+        def run(args):
+            Path(args[-1]).parent.rmdir()
+            raise ObservationCommandFailed(1,'reference')
+        worker=SimpleNamespace(artifacts=artifacts,run_observation=run)
+        with self.assertRaises(ObservationCommandFailed) as caught:observe(worker,source,'reference')
+        self.assertEqual((caught.exception.returncode,caught.exception.observation),(1,'reference'))
+
     def test_reference_retry_is_explicit_bounded_and_preserves_original_receipt(self):
         from scripts.p5_ft_d01_api import ObservationCommandFailed
         with patch('scripts.p5_ft_d01.accept',side_effect=ObservationCommandFailed(1,'reference')):
