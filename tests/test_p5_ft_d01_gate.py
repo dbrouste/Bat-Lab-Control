@@ -224,6 +224,7 @@ class GateTests(unittest.TestCase):
         from subprocess import CompletedProcess
         worker=object.__new__(EvidenceWorker)
         worker.verified,worker.cli,worker.repo,worker.env=True,'codex',self.root,{}
+        worker.read_only=True
         with patch('scripts.p5_ft_d01_api.subprocess.run',return_value=CompletedProcess([],9,None,None)):
             with self.assertRaises(ObservationCommandFailed) as caught:
                 worker.run_observation(['python','-I','-B','driver.py','native'])
@@ -292,6 +293,16 @@ class GateTests(unittest.TestCase):
         self.assertEqual(worker.env['TEMP'],str(worker.temp))
         self.assertEqual(worker.env['TMP'],str(worker.temp))
         self.assertFalse(worker.verified)
+        self.assertTrue(worker.read_only)
+
+    def test_observation_tests_and_review_reject_a_verified_write_profile(self):
+        from scripts.p5_ft_d01_api import EvidenceWorker,IsolationUnavailable
+        worker=object.__new__(EvidenceWorker);worker.verified=True;worker.read_only=False
+        with patch('scripts.p5_ft_d01_api.subprocess.run') as run:
+            with self.assertRaises(IsolationUnavailable):worker.run_observation([])
+            with self.assertRaises(IsolationUnavailable):worker.run_tests('test.py')
+            with self.assertRaises(IsolationUnavailable):worker.generate('fixed',self.root/'output',review=True)
+            run.assert_not_called()
 
     def test_python_artifact_bootstrap_preserves_argv_and_temp_environment(self):
         import os,subprocess,sys

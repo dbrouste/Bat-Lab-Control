@@ -616,6 +616,7 @@ class EvidenceWorker(SourceWorker):
         grant = (json.dumps(str(upstream)) + ' = "read"\n'
                  + json.dumps(str(artifacts)) + ' = "write"\n')
         config.write_text(source.replace(boundary, grant + boundary), encoding="utf-8")
+        self.read_only = bool(review)
 
     def probe(self, *, review=False):
         super().probe(review=review)
@@ -686,8 +687,8 @@ else:
         return super().command(self.artifact_args(args), timeout=timeout)
 
     def run_observation(self, args):
-        if not self.verified:
-            raise IsolationUnavailable("source sandbox has not passed its probe")
+        if not self.verified or getattr(self, "read_only", None) is not True:
+            raise IsolationUnavailable("verified read-only source sandbox required")
         result = subprocess.run(
             [self.cli, "sandbox", "-P", "p4-source", "-C", str(self.repo),
              "--", *map(str, self.artifact_args(args))], cwd=self.repo, env=self.env,
@@ -696,9 +697,16 @@ else:
         if result.returncode != 0:
             raise ObservationCommandFailed(result.returncode, args[4] if len(args) > 4 else None)
 
+    def run_tests(self, pattern):
+        if not self.verified or getattr(self, "read_only", None) is not True:
+            raise IsolationUnavailable("verified read-only source sandbox required")
+        return super().run_tests(pattern)
+
     def generate(self, prompt, output, *, review=False, timeout=900):
         if not self.verified:
             raise IsolationUnavailable("source sandbox has not passed its probes")
+        if getattr(self, "read_only", None) is not bool(review):
+            raise IsolationUnavailable("verified source profile mode differs")
         if len(prompt) > 12000:
             raise ValueError("prompt exceeds bound")
         # Fresh source exports deliberately contain no Git metadata.
