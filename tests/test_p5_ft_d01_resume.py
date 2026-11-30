@@ -10,7 +10,7 @@ from unittest.mock import patch
 from control_queue.development import DevelopmentQueue, resume_fingerprint
 from control_queue.schema import digest
 from scripts.p5_ft_d01 import Cycle, run_cycle
-from scripts.p5_ft_d01_api import EvidenceWorker, LiveAPI, ModelCommandFailed
+from scripts.p5_ft_d01_api import EvidenceWorker, LiveAPI, ModelCommandFailed, recovery_quiescent
 from scripts.p5_ft_d01_scope import DEFINITION, hashes
 from test_p5_ft_d01 import API, Worker
 
@@ -91,7 +91,9 @@ class ResumeTests(unittest.TestCase):
         self.queue.resume_ft_d01(self.request['expected'], {'candidate_only': True})
         with self.assertRaises(ValueError):
             self.queue.resume_ft_d01(self.request['expected'], {})
-        self.assertEqual(self.queue.get('FT-D01')['attempts'], self.before['attempts'])
+        self.assertEqual(self.queue.get('FT-D01')['attempts'], self.before['attempts'] + 1)
+        self.assertEqual(run_cycle(self.api), 'BLOCKED_HUMAN')
+        self.assertEqual(self.api.calls, [])  # Crash after CAS never starts a later generation.
 
     def test_concurrent_resume_has_exactly_one_winner(self):
         def resume():
@@ -109,6 +111,49 @@ class ResumeTests(unittest.TestCase):
         row = self.queue.get('FT-D01')
         self.assertEqual(row['evidence']['failure']['exception'], 'TimeoutExpired')
         self.assertEqual(self.api.manager.summary()['active'], 1)
+
+    def test_receipt_io_failure_never_masks_timeout_or_retains_raw_output(self):
+        original = Path.open
+        def open_path(path, *args, **kwargs):
+            if path.name == 'failure.json':
+                raise OSError('SECRET DISK ERROR')
+            return original(path, *args, **kwargs)
+        def fail(worker, prompt, output, **kwargs):
+            output.write_text('RAW PRIVATE MESSAGE')
+            raise subprocess.TimeoutExpired('SECRET ARGV', 1)
+        with patch.object(Path, 'open', open_path), patch.object(Worker, 'generate', fail):
+            self.assertEqual(run_cycle(self.api, resume_request=self.request), 'BLOCKED_HUMAN')
+        row = self.queue.get('FT-D01')
+        self.assertEqual(row['evidence']['failure']['exception'], 'TimeoutExpired')
+        self.assertEqual(row['evidence']['failure']['receipt_io_error'], 'OSError')
+        self.assertEqual(self.api.manager.summary()['active'], 1)
+        directory = self.root/'FT-D01'/row['evidence']['failure']['directory']
+        self.assertFalse((directory/'generation.txt').exists())
+        self.assertNotIn('SECRET', json.dumps(row))
+
+    def test_source_is_rehashed_after_process_reconciliation(self):
+        def reconcile(directory):
+            (directory/'source/bat_analyser/tracker_evidence.py').write_text('# changed during check')
+            return {'descendants': 'stopped'}
+        self.api.reconcile_attempt = reconcile
+        self.assertEqual(run_cycle(self.api, resume_request=self.request), 'RESUME_REFUSED')
+        self.assertEqual(self.queue.get('FT-D01'), self.before)
+
+    def test_recovery_quiescence_refuses_orphans_reused_parents_and_service_children(self):
+        def row(pid, parent, born, name='synthetic.exe'):
+            return dict(pid=pid, parent=parent, born=born, name=name, associated=False)
+        rows = [row(1,0,0), row(2,1,30)]
+        snapshot = {'own':2, 'items': rows}
+        self.assertTrue(recovery_quiescent(snapshot, 10))
+        rows.append(row(3,99,20,'cmd.exe'))
+        self.assertFalse(recovery_quiescent(snapshot, 10))
+        rows[-1] = row(3,2,20)  # Parent PID reused after child birth.
+        self.assertFalse(recovery_quiescent(snapshot, 10))
+        rows[-1] = row(3,1,20)
+        self.assertTrue(recovery_quiescent(snapshot, 10))
+        rows.append(row(4,1,1,'codex-windows-sandbox-service.exe'))
+        rows[-2] = row(3,4,20)
+        self.assertFalse(recovery_quiescent(snapshot, 10))
 
     def test_evidence_worker_retains_existing_signature_and_discards_raw_streams(self):
         worker = object.__new__(EvidenceWorker)
@@ -129,9 +174,12 @@ class ResumeTests(unittest.TestCase):
             api.reconcile_attempt(self.attempt)
         with self.api.manager._transaction() as db:
             db.execute("INSERT INTO sessions VALUES ('synthetic','bat_lab','FT-D01:generation',1,2,'failure','NORMAL',NULL)")
-        completed = subprocess.CompletedProcess([], 0, 'CLEAR\n', '')
+        snapshot = {'own':2, 'items':[
+            dict(pid=1,parent=0,born=0,name='root',associated=False),
+            dict(pid=2,parent=1,born=3,name='controller',associated=False)]}
+        completed = subprocess.CompletedProcess([], 0, json.dumps(snapshot), '')
         with patch.dict('os.environ', {'SystemRoot': str(self.root)}), patch('scripts.p5_ft_d01_api.subprocess.run', return_value=completed):
             self.assertEqual(api.reconcile_attempt(self.attempt)['outcome'], 'failure')
-            completed.stdout = 'BUSY\n'
+            completed.stdout = '{}'
             with self.assertRaisesRegex(Exception, 'descendants'):
                 api.reconcile_attempt(self.attempt)

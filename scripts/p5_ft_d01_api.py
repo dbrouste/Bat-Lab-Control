@@ -5,6 +5,7 @@ from collections import Counter
 from datetime import datetime
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -501,6 +502,62 @@ class RunnerWait(Exception):
     pass
 
 
+def recovery_quiescent(snapshot, started):
+    """Every live post-generation process must have a complete older lineage.
+
+    Orphans/PID reuse cannot be excused by a missing attempt string. A live
+    sandbox-service child is uncertain even when the service predates the turn.
+    Command lines never leave the native collector.
+    """
+    if (type(snapshot) is not dict or set(snapshot) != {"own", "items"}
+            or type(snapshot["own"]) is not int or type(snapshot["items"]) is not list
+            or not 0 < len(snapshot["items"]) <= 8192):
+        return False
+    processes = {}
+    for row in snapshot["items"]:
+        if (type(row) is not dict or set(row) != {"pid", "parent", "born", "name", "associated"}
+                or any(type(row[k]) is not int or not 0 <= row[k] < 2**32 for k in ("pid", "parent"))
+                or row["pid"] in processes or type(row["associated"]) is not bool
+                or type(row["name"]) is not str):
+            return False
+        if row["pid"] == 0 and row["born"] is None:
+            row = {**row, "born": 0}
+        if type(row["born"]) not in (int, float) or not math.isfinite(row["born"]) or row["born"] < 0:
+            return False
+        processes[row["pid"]] = row
+    own, cursor = set(), snapshot["own"]
+    while cursor in processes and cursor not in own:
+        own.add(cursor)
+        child = processes[cursor]
+        if child["born"] < started:
+            break
+        parent = processes.get(child["parent"])
+        if not parent or parent["born"] >= child["born"]:
+            return False
+        cursor = parent["pid"]
+    else:
+        return False
+    for row in processes.values():
+        if row["associated"] and row["pid"] not in own:
+            return False
+        if row["born"] < started:
+            continue
+        seen = set()
+        while row["pid"] not in own:
+            if row["pid"] in seen:
+                return False
+            seen.add(row["pid"])
+            if row["name"].lower() == "codex-windows-sandbox-service.exe":
+                return False
+            if row["born"] < started:
+                break
+            parent = processes.get(row["parent"])
+            if not parent or parent["born"] >= row["born"]:
+                return False
+            row = parent
+    return True
+
+
 class ModelCommandFailed(WorkerCommandFailed):
     """Fixed diagnostics only: never retain model stdout/stderr or command text."""
 
@@ -656,29 +713,25 @@ class LiveAPI:
         database = self.quota().database
         checked_stat(Path(database))
         with closing(sqlite3.connect(Path(database).as_uri() + "?mode=ro", uri=True)) as db:
-            rows = db.execute("SELECT id,finished,outcome FROM sessions WHERE task='FT-D01:generation'").fetchall()
+            rows = db.execute("SELECT id,started,finished,outcome FROM sessions WHERE task='FT-D01:generation'").fetchall()
             active = db.execute("SELECT COUNT(*) FROM sessions WHERE finished IS NULL").fetchone()[0]
-        if len(rows) != 1 or active or rows[0][1] is None or rows[0][2] != "failure":
+        if len(rows) != 1 or active or rows[0][2] is None or rows[0][3] != "failure":
             raise Refused("legacy reservation not unambiguously closed in failure")
-        # Refuse any remaining associated process, its descendants, or unrelated
-        # Python worker. Exclude only this controller's own proven ancestry.
+        # Prove lineage for every process born since admission, including
+        # non-Python orphans with no attempt identity in their command line.
         program = r'''
 $ErrorActionPreference = 'Stop'
 $items = @(Get-CimInstance Win32_Process)
-$own = @{}; $cursor = [long]$PID
-while ($cursor -ne 0) {
-    if ($own.ContainsKey($cursor)) { throw 'ancestry cycle' }
-    $row = @($items | Where-Object { $_.ProcessId -eq $cursor })
-    if ($row.Count -ne 1) { throw 'ancestry unavailable' }
-    $own[$cursor] = $true; $cursor = [long]$row[0].ParentProcessId
-}
 $attempt = 'ATTEMPT_ID'
-foreach ($item in $items) {
-    if ($own.ContainsKey([long]$item.ProcessId)) { continue }
-    if (($item.CommandLine -and $item.CommandLine.IndexOf($attempt, [StringComparison]::OrdinalIgnoreCase) -ge 0) -or
-        $item.Name -match '\Apython(?:w|3(?:\.[0-9]+)?)?\.exe\z') { Write-Output 'BUSY'; exit }
-}
-Write-Output 'CLEAR'
+$rows = @($items | ForEach-Object {
+    $born = $null
+    if ($null -ne $_.CreationDate) {
+        $born = ($_.CreationDate.ToUniversalTime() - [datetime]::new(1970,1,1,0,0,0,[DateTimeKind]::Utc)).TotalSeconds
+    }
+    @{pid=[long]$_.ProcessId; parent=[long]$_.ParentProcessId; born=$born; name=$_.Name;
+      associated=[bool]($_.CommandLine -and $_.CommandLine.IndexOf($attempt, [StringComparison]::OrdinalIgnoreCase) -ge 0)}
+})
+@{own=[long]$PID; items=$rows} | ConvertTo-Json -Compress -Depth 4
 '''
         if not re.fullmatch("[0-9a-f]{32}", directory.name):
             raise Refused("invalid legacy attempt")
@@ -687,9 +740,15 @@ Write-Output 'CLEAR'
                                  program.replace("ATTEMPT_ID", directory.name)],
                                 capture_output=True, text=True, timeout=30,
                                 env={**os.environ, "PSModulePath": str(shell.parent / "Modules")})
-        if result.returncode or result.stdout.strip() != "CLEAR":
+        if result.returncode or len(result.stdout) > 1024 * 1024:
             raise Refused("legacy descendants not verified stopped")
-        return {"reservation": rows[0][0], "finished": rows[0][1], "outcome": "failure",
+        try:
+            clear = recovery_quiescent(json.loads(result.stdout), rows[0][1])
+        except (ValueError, TypeError, RecursionError):
+            clear = False
+        if not clear:
+            raise Refused("legacy descendants not verified stopped")
+        return {"reservation": rows[0][0], "finished": rows[0][2], "outcome": "failure",
                 "descendants": "stopped", "remote": "absent"}
 
     def request(self, repo, endpoint, *, method="GET", data=None, policy=False, missing=False,

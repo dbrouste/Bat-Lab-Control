@@ -2,6 +2,7 @@
 import os
 import json
 import re
+import sys
 import subprocess
 import time
 import uuid
@@ -105,8 +106,11 @@ class Cycle:
             receipt["diagnostics"] = exc.diagnostics
         directory = directory or self.workdir()
         check_directory(directory, anchor=self.state)
-        with (directory / "failure.json").open("x", encoding="utf-8") as stream:
-            json.dump(receipt, stream, sort_keys=True)
+        try:
+            with (directory / "failure.json").open("x", encoding="utf-8") as stream:
+                json.dump(receipt, stream, sort_keys=True)
+        except OSError as error:
+            receipt["receipt_io_error"] = type(error).__name__[:64]
         self.save(failure={"directory": directory.name, **receipt})
 
     def preflight(self):
@@ -209,7 +213,14 @@ class Cycle:
             try:
                 result = worker.generate(prompt, output, review=review)
             except Exception as exc:
-                self.failure(exc, "review" if review else "generation", directory)
+                try:
+                    self.failure(exc, "review" if review else "generation", directory)
+                except Exception:
+                    pass  # Never mask an uncertain timeout before admission sees it.
+                try:
+                    output.unlink(missing_ok=True)
+                except OSError:
+                    pass  # Outside MXC source; never copied into receipts or Actions.
                 raise
             output.unlink(missing_ok=True)
             return result
@@ -254,7 +265,13 @@ class Cycle:
                       repair_reason="ci" if repeats_failed_head else "incomplete")
             return files
         finally:
-            worker.close()
+            if sys.exc_info()[0] is not None:
+                try:
+                    worker.close()
+                except Exception:
+                    pass  # Preserve the original uncertain-worker exception.
+            else:
+                worker.close()
 
     def test_and_review(self, baseline, files):
         if self.e["candidate_stage"] == "review":
@@ -531,6 +548,7 @@ def run_cycle(api=None, *, resume_request=None):
                 queue.event(db, TASK_ID, "REFUSED", {"reason": "task definition collision"}, time.time())
             return "DEFINITION_COLLISION"
         record = queue.get(TASK_ID)
+        resumed = False
         if resume_request is not None:
             try:
                 cycle = Cycle(api, queue, state, record["evidence"])
@@ -552,22 +570,25 @@ def run_cycle(api=None, *, resume_request=None):
                         or api.base() != cycle.e["base"] or api.ref_target() != (None, None)):
                     raise Refused("resume source or remote state differs")
                 proof = api.reconcile_attempt(directory)
+                if digest(hashes(cycle.staged_files(directory / "source"))) != resume_request["source"]:
+                    raise Refused("partial source moved during reconciliation")
                 queue.resume_ft_d01(resume_request["expected"],
                                     {**resume_request, "at": time.time(), "candidate_only": True,
                                      "reconciled": proof})
                 record = queue.get(TASK_ID)
+                resumed = True
             except (Exception, runtime.QuotaDeferred):
                 # Failed reconciliation never changes the terminal record.
                 return "RESUME_REFUSED"
         if record["state"] in TERMINAL:
             return record["state"]
         cycle = Cycle(api, queue, state, record["evidence"])
-        if record["state"] in IN_FLIGHT:
+        if record["state"] in IN_FLIGHT and not resumed:
             cycle.stop("interrupted FT-D01; reconcile descendants, quota and remote intent")
             return cycle.stage
         if record["retry_at"] > time.time():
             return record["state"]
-        if not queue.claim(lambda task: task["id"] == TASK_ID):
+        if not resumed and not queue.claim(lambda task: task["id"] == TASK_ID):
             with queue.transaction() as db:
                 queue.event(db, TASK_ID, "REFUSED", {"reason": "shared development worker busy"},
                             time.time())

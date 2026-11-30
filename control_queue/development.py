@@ -109,12 +109,12 @@ class DevelopmentQueue(Queue):
             if (resume_fingerprint(record) != expected or record.get("state") != "BLOCKED_HUMAN"
                     or record.get("last_error") != "controller operation failed; inspect fixed stage"
                     or evidence.get("generations") != 1
-                    or any(evidence.get(k) for k in ("candidate", "reviews", "intent", "pr", "head", "publications", "resume_once"))):
+                    or any(evidence.get(k) for k in ("candidate", "reviews", "intent", "pr", "head", "publications", "resume_once", "failure"))):
                 raise ValueError("FT-D01 resume state changed or is ambiguous")
             if db.execute("SELECT 1 FROM development_tasks WHERE state IN ('RUNNING','TESTING','REPAIRING','REVIEWING')").fetchone():
                 raise ValueError("shared development worker busy")
             evidence["resume_once"] = reconciliation
-            db.execute("UPDATE development_tasks SET state='READY',evidence=? WHERE id='FT-D01'",
+            db.execute("UPDATE development_tasks SET state='RUNNING',attempts=attempts+1,evidence=? WHERE id='FT-D01'",
                        (json.dumps(evidence, sort_keys=True),))
             self.event(db, "FT-D01", "RESUME_ONCE", reconciliation, time.time())
 
