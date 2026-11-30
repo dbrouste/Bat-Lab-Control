@@ -1,12 +1,15 @@
 """Trusted GitHub, runner and source adapters for the fixed FT-D01 cycle."""
 import base64
+from contextlib import closing
 from collections import Counter
 from datetime import datetime
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 import urllib.error
@@ -33,7 +36,7 @@ CONTROLLER_FILES = (
     "control_queue/controller.py", "control_queue/schema.py", "ai_quota/runtime.py",
     "ai_quota/provider.py", "ai_quota/engine.py", "ai_quota/example.toml",
     ".github/workflows/p5-ft-d01.yml",
-    "tests/test_p5_ft_d01.py", "tests/test_p5_ft_d01_acceptance.py", "scripts/audit_workflows.py",
+    "tests/test_p5_ft_d01.py", "tests/test_p5_ft_d01_acceptance.py", "tests/test_p5_ft_d01_resume.py", "scripts/audit_workflows.py",
 )
 RUNNER = "NUCBOX_K8"
 RUNNER_ID = 21
@@ -499,6 +502,90 @@ class RunnerWait(Exception):
     pass
 
 
+def recovery_quiescent(snapshot, started):
+    """Every live post-generation process must have a complete older lineage.
+
+    Orphans/PID reuse cannot be excused by a missing attempt string. A live
+    sandbox-service child is uncertain even when the service predates the turn.
+    Command lines never leave the native collector.
+    """
+    if (type(snapshot) is not dict or set(snapshot) != {"own", "items"}
+            or type(snapshot["own"]) is not int or type(snapshot["items"]) is not list
+            or not 0 < len(snapshot["items"]) <= 8192):
+        return False
+    processes = {}
+    for row in snapshot["items"]:
+        if (type(row) is not dict or set(row) != {"pid", "parent", "born", "name", "associated"}
+                or any(type(row[k]) is not int or not 0 <= row[k] < 2**32 for k in ("pid", "parent"))
+                or row["pid"] in processes or type(row["associated"]) is not bool
+                or type(row["name"]) is not str):
+            return False
+        if row["pid"] == 0 and row["born"] is None:
+            row = {**row, "born": 0}
+        if type(row["born"]) not in (int, float) or not math.isfinite(row["born"]) or row["born"] < 0:
+            return False
+        processes[row["pid"]] = row
+    own, cursor = set(), snapshot["own"]
+    while cursor in processes and cursor not in own:
+        own.add(cursor)
+        child = processes[cursor]
+        if child["born"] < started:
+            break
+        parent = processes.get(child["parent"])
+        if not parent or parent["born"] >= child["born"]:
+            return False
+        cursor = parent["pid"]
+    else:
+        return False
+    for row in processes.values():
+        if row["associated"] and row["pid"] not in own:
+            return False
+        if row["born"] < started:
+            continue
+        seen = set()
+        while row["pid"] not in own:
+            if row["pid"] in seen:
+                return False
+            seen.add(row["pid"])
+            if row["name"].lower() == "codex-windows-sandbox-service.exe":
+                return False
+            if row["pid"] == 0:
+                break
+            parent = processes.get(row["parent"])
+            if not parent:
+                # A pre-existing orphan cannot be a descendant of this turn.
+                # Trace every available older intermediary first so a live
+                # sandbox service can never hide behind an age cutoff.
+                if row["born"] < started:
+                    break
+                return False
+            if parent["born"] >= row["born"]:
+                if row["born"] < started:
+                    # Its original parent exited and this PID was reused. The
+                    # pre-admission process is an old orphan, not a turn child.
+                    break
+                return False
+            row = parent
+    return True
+
+
+class ModelCommandFailed(WorkerCommandFailed):
+    """Fixed diagnostics only: never retain model stdout/stderr or command text."""
+
+    def __init__(self, returncode, stderr):
+        self.returncode = returncode
+        text = (stderr or "")[-32768:].lower()
+        markers = {
+            "authentication": ("unauthorized", "authentication", "401", "sign in", "login"),
+            "quota": ("usage limit", "rate limit", "quota", "429"),
+            "configuration": ("invalid config", "error parsing", "unexpected argument", "unsupported", "not supported"),
+            "transport": ("stream disconnected", "connection", "network", "502", "503"),
+            "isolation": ("access is denied", "permission denied", "sandbox"),
+        }
+        self.diagnostics = [key for key, values in markers.items() if any(v in text for v in values)]
+        super().__init__("isolated FT-D01 model command failed")
+
+
 class EvidenceWorker(SourceWorker):
     """Use the original MXC worker with one additional read grant."""
 
@@ -562,7 +649,7 @@ print('UPSTREAM_READ')
         result = subprocess.run(command, input=prompt, cwd=self.repo, env=self.env,
                                 capture_output=True, text=True, encoding="utf-8", timeout=timeout)
         if result.returncode:
-            raise WorkerCommandFailed("isolated FT-D01 model command failed")
+            raise ModelCommandFailed(result.returncode, result.stderr)
         return Path(output).read_text(encoding="utf-8-sig").strip()
 
 
@@ -629,6 +716,51 @@ class LiveAPI:
         worker = EvidenceWorker(source, directory)
         worker.env["QT_QPA_PLATFORM"] = "offscreen"
         return worker
+
+    def reconcile_attempt(self, directory):
+        """Read-only proof for the single legacy generation; runner() ran first."""
+        if checked_stat(directory / "generation.txt").st_size != 0:
+            raise Refused("legacy generation output changed")
+        database = self.quota().database
+        checked_stat(Path(database))
+        with closing(sqlite3.connect(Path(database).as_uri() + "?mode=ro", uri=True)) as db:
+            rows = db.execute("SELECT id,started,finished,outcome FROM sessions WHERE task='FT-D01:generation'").fetchall()
+            active = db.execute("SELECT COUNT(*) FROM sessions WHERE finished IS NULL").fetchone()[0]
+        if len(rows) != 1 or active or rows[0][2] is None or rows[0][3] != "failure":
+            raise Refused("legacy reservation not unambiguously closed in failure")
+        # Prove lineage for every process born since admission, including
+        # non-Python orphans with no attempt identity in their command line.
+        program = r'''
+$ErrorActionPreference = 'Stop'
+$items = @(Get-CimInstance Win32_Process)
+$attempt = 'ATTEMPT_ID'
+$rows = @($items | ForEach-Object {
+    $born = $null
+    if ($null -ne $_.CreationDate) {
+        $born = ($_.CreationDate.ToUniversalTime() - [datetime]::new(1970,1,1,0,0,0,[DateTimeKind]::Utc)).TotalSeconds
+    }
+    @{pid=[long]$_.ProcessId; parent=[long]$_.ParentProcessId; born=$born; name=$_.Name;
+      associated=[bool]($_.CommandLine -and $_.CommandLine.IndexOf($attempt, [StringComparison]::OrdinalIgnoreCase) -ge 0)}
+})
+@{own=[long]$PID; items=$rows} | ConvertTo-Json -Compress -Depth 4
+'''
+        if not re.fullmatch("[0-9a-f]{32}", directory.name):
+            raise Refused("invalid legacy attempt")
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        result = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-Command",
+                                 program.replace("ATTEMPT_ID", directory.name)],
+                                capture_output=True, text=True, timeout=30,
+                                env={**os.environ, "PSModulePath": str(shell.parent / "Modules")})
+        if result.returncode or len(result.stdout) > 1024 * 1024:
+            raise Refused("legacy descendants not verified stopped")
+        try:
+            clear = recovery_quiescent(json.loads(result.stdout), rows[0][1])
+        except (ValueError, TypeError, RecursionError):
+            clear = False
+        if not clear:
+            raise Refused("legacy descendants not verified stopped")
+        return {"reservation": rows[0][0], "finished": rows[0][2], "outcome": "failure",
+                "descendants": "stopped", "remote": "absent"}
 
     def request(self, repo, endpoint, *, method="GET", data=None, policy=False, missing=False,
                 graphql=False):
