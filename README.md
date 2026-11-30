@@ -1,5 +1,7 @@
 # Bat-Lab-Control — runner Windows
 
+[Consulter l’avancement et le point de reprise](docs/roadmap.md).
+
 Depot de pilotage **public** depuis le 28/11/2026. Tous les tests de pull requests
 utilisent des runners GitHub-hosted sans secret ni chemin du laboratoire. Les
 contributeurs externes exigent une approbation manuelle avant execution Actions.
