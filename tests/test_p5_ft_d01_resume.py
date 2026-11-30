@@ -11,6 +11,7 @@ from control_queue.development import DevelopmentQueue, resume_fingerprint
 from control_queue.schema import digest
 from scripts.p5_ft_d01 import Cycle, run_cycle
 from scripts.p5_ft_d01_api import EvidenceWorker, LiveAPI, ModelCommandFailed, recovery_quiescent
+from scripts.p5_ft_d01_api import RunnerWait
 from scripts.p5_ft_d01_scope import DEFINITION, hashes
 from test_p5_ft_d01 import API, Worker
 
@@ -111,6 +112,18 @@ class ResumeTests(unittest.TestCase):
         with patch.object(Cycle, 'workdir', side_effect=OSError('SECRET')):
             self.assertEqual(run_cycle(self.api, resume_request=self.request), 'BLOCKED_HUMAN')
         self.assertEqual(self.queue.get('FT-D01')['state'], 'BLOCKED_HUMAN')
+        self.assertEqual(self.api.calls, [])
+
+    def test_initial_failure_terminalizes_even_when_all_receipt_storage_fails(self):
+        with patch.object(Cycle, 'failure', side_effect=OSError('SECRET')), patch.object(Worker, 'generate', side_effect=RuntimeError('SECRET')):
+            self.assertEqual(run_cycle(self.api, resume_request=self.request), 'BLOCKED_HUMAN')
+        self.assertEqual(self.queue.get('FT-D01')['state'], 'BLOCKED_HUMAN')
+        self.assertEqual(self.queue.get('FT-D01')['evidence']['generations'], 2)
+        self.assertEqual(self.api.manager.summary()['active'], 0)
+
+    def test_runner_deferral_terminalizes_even_when_receipt_setup_fails(self):
+        with patch.object(Cycle, 'failure', side_effect=OSError('SECRET')), patch.object(Cycle, 'execute', side_effect=RunnerWait('synthetic')):
+            self.assertEqual(run_cycle(self.api, resume_request=self.request), 'BLOCKED_HUMAN')
         self.assertEqual(self.api.calls, [])
 
     def test_timeout_records_receipt_and_preserves_uncertain_reservation(self):

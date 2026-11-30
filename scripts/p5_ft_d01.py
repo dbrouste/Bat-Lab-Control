@@ -90,6 +90,16 @@ class Cycle:
     def stop(self, reason):
         self.save("BLOCKED_HUMAN", reason=reason)
 
+    def fail_stop(self, exc, operation, reason):
+        """Receipt storage must never decide whether the task stays in flight."""
+        try:
+            if not self.e.get("failure"):
+                self.failure(exc, operation)
+        except Exception:
+            pass
+        finally:
+            self.stop(reason)
+
     def failure(self, exc, operation, directory=None, *, cleanup_error=None):
         # No exception message, argv, stdout or stderr can enter this receipt.
         receipt = {"version": 1, "operation": operation, "stage": self.stage,
@@ -566,12 +576,8 @@ def run_cycle(api=None, *, resume_request=None):
         resumed = False
         if record["state"] in IN_FLIGHT and record["evidence"].get("resume_once"):
             cycle = Cycle(api, queue, state, record["evidence"])
-            try:
-                cycle.failure(InterruptedError(), "interrupted_recovery")
-            except Exception:
-                pass  # A receipt setup failure must not leave recovery in flight.
-            finally:
-                cycle.stop("interrupted single recovery; reconcile descendants and quota; no automatic retry")
+            cycle.fail_stop(InterruptedError(), "interrupted_recovery",
+                            "interrupted single recovery; reconcile descendants and quota; no automatic retry")
             return cycle.stage
         if resume_request is not None:
             try:
@@ -623,32 +629,29 @@ def run_cycle(api=None, *, resume_request=None):
             cycle.execute()
         except runtime.QuotaDeferred as exc:
             if cycle.e.get("resume_once"):
-                cycle.failure(exc, "quota")
-                cycle.stop("single recovery quota admission deferred; no automatic retry")
+                cycle.fail_stop(exc, "quota", "single recovery quota admission deferred; no automatic retry")
             else:
                 cycle.wait("WAITING_FOR_QUOTA", "quota admission deferred", exc.decision.retry_at or 0)
         except (RunnerWait, IsolationUnavailable) as exc:
             if cycle.e.get("resume_once"):
-                cycle.failure(exc, "isolation_or_runner")
-                cycle.stop("single recovery runner unavailable; no automatic retry")
+                cycle.fail_stop(exc, "isolation_or_runner", "single recovery runner unavailable; no automatic retry")
             else:
                 cycle.wait("WAITING_FOR_RUNNER", "runner or MXC source boundary unavailable")
         except (subprocess.TimeoutExpired, KeyboardInterrupt, SystemExit) as exc:
-            if not cycle.e.get("failure"):
-                cycle.failure(exc, "cycle")
-            cycle.stop("worker termination unverified; reconcile descendants and quota")
+            cycle.fail_stop(exc, "cycle", "worker termination unverified; reconcile descendants and quota")
         except HttpFailure as exc:
-            if cycle.e.get("resume_once") and not cycle.e.get("failure"):
-                cycle.failure(exc, "github")
             repository = exc.repo if exc.repo in {"dbrouste/Bat-Lab-Control", "dbrouste/Bat-Acoustic-Analyser", "dbrouste/bat_full_spectrum_processing"} else "unknown repository"
-            cycle.stop("remote write unconfirmed; reconcile stable branch and exact content" if cycle.e.get("intent") else f"GitHub request failed: {repository}; HTTP {exc.status}")
+            reason = "remote write unconfirmed; reconcile stable branch and exact content" if cycle.e.get("intent") else f"GitHub request failed: {repository}; HTTP {exc.status}"
+            if cycle.e.get("resume_once"):
+                cycle.fail_stop(exc, "github", reason)
+            else:
+                cycle.stop(reason)
         except Refused as exc:
-            if cycle.e.get("resume_once") and not cycle.e.get("failure"):
-                cycle.failure(exc, "contract")
-            cycle.stop(str(exc))
+            if cycle.e.get("resume_once"):
+                cycle.fail_stop(exc, "contract", str(exc))
+            else:
+                cycle.stop(str(exc))
         except Exception as exc:
-            if not cycle.e.get("failure"):
-                cycle.failure(exc, "cycle")
-            cycle.stop("remote write unconfirmed; reconcile stable branch and exact content"
-                       if cycle.e.get("intent") else "controller operation failed; inspect fixed stage")
+            cycle.fail_stop(exc, "cycle", "remote write unconfirmed; reconcile stable branch and exact content"
+                            if cycle.e.get("intent") else "controller operation failed; inspect fixed stage")
         return cycle.stage
