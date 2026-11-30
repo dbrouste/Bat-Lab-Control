@@ -106,6 +106,13 @@ class ResumeTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as workers:
             self.assertEqual(sum(workers.map(lambda _: resume(), range(2))), 1)
 
+    def test_crash_replay_terminalizes_even_when_receipt_setup_fails(self):
+        self.queue.resume_ft_d01(self.request['expected'], {'candidate_only':True})
+        with patch.object(Cycle, 'workdir', side_effect=OSError('SECRET')):
+            self.assertEqual(run_cycle(self.api, resume_request=self.request), 'BLOCKED_HUMAN')
+        self.assertEqual(self.queue.get('FT-D01')['state'], 'BLOCKED_HUMAN')
+        self.assertEqual(self.api.calls, [])
+
     def test_timeout_records_receipt_and_preserves_uncertain_reservation(self):
         with patch.object(Worker, 'generate', side_effect=subprocess.TimeoutExpired('SECRET', 1)):
             self.assertEqual(run_cycle(self.api, resume_request=self.request), 'BLOCKED_HUMAN')
@@ -159,6 +166,23 @@ class ResumeTests(unittest.TestCase):
 
     def test_system_exit_unlink_failure_confines_output_without_masking_exit(self):
         self._interrupt(SystemExit('SECRET'), deny_unlink=True)
+
+    def test_successful_model_with_unlink_failure_records_confined_cleanup_error(self):
+        original = Path.unlink
+        def unlink(path, *args, **kwargs):
+            if path.name == 'generation.txt':
+                raise PermissionError(13, 'SECRET')
+            return original(path, *args, **kwargs)
+        def success(worker, prompt, output, **kwargs):
+            output.write_text('PRIVATE FINAL MESSAGE')
+            return 'synthetic successful return'
+        with patch.object(Path, 'unlink', unlink), patch.object(Worker, 'generate', success):
+            self.assertEqual(run_cycle(self.api, resume_request=self.request), 'BLOCKED_HUMAN')
+        failure = self.queue.get('FT-D01')['evidence']['failure']
+        self.assertEqual(failure['exception'], 'PermissionError')
+        self.assertEqual(failure['output_cleanup_errno'], 13)
+        self.assertTrue(failure['output_confined'])
+        self.assertEqual(self.api.manager.summary()['active'], 0)
 
     def test_os_error_attributes_are_numeric_only(self):
         error = OSError('SECRET')

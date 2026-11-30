@@ -221,10 +221,14 @@ class Cycle:
             private.mkdir(exist_ok=True)
             check_directory(private, anchor=self.state)
             output = private / ("review.json" if review else "generation.txt")
+            returned = False
             try:
                 result = worker.generate(prompt, output, review=review)
+                returned = True
+                output.unlink(missing_ok=True)
+                return result
             except BaseException as exc:
-                cleanup_error = None
+                cleanup_error = exc if returned and isinstance(exc, OSError) else None
                 try:
                     output.unlink(missing_ok=True)
                 except OSError as error:
@@ -235,8 +239,6 @@ class Cycle:
                 except Exception:
                     pass  # Never mask an uncertain timeout before admission sees it.
                 raise
-            output.unlink(missing_ok=True)
-            return result
 
     def generate(self, baseline, previous):
         self.quota_preflight()
@@ -564,8 +566,12 @@ def run_cycle(api=None, *, resume_request=None):
         resumed = False
         if record["state"] in IN_FLIGHT and record["evidence"].get("resume_once"):
             cycle = Cycle(api, queue, state, record["evidence"])
-            cycle.failure(InterruptedError(), "interrupted_recovery")
-            cycle.stop("interrupted single recovery; reconcile descendants and quota; no automatic retry")
+            try:
+                cycle.failure(InterruptedError(), "interrupted_recovery")
+            except Exception:
+                pass  # A receipt setup failure must not leave recovery in flight.
+            finally:
+                cycle.stop("interrupted single recovery; reconcile descendants and quota; no automatic retry")
             return cycle.stage
         if resume_request is not None:
             try:
