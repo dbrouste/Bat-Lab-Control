@@ -14,9 +14,11 @@ if __name__ == "__main__":
         raise SystemExit("FT-D01 accepts no command-line arguments")
     try:
         request = os.environ.get("BATLAB_P5_FTD01_RESUME", "")
-        if len(request) > 256:
+        test_request = os.environ.get("BATLAB_P5_FTD01_TEST", "")
+        if len(request) > 256 or len(test_request) > 64 or (request and test_request):
             raise ValueError("resume request exceeds bound")
-        result = run_cycle(resume_request=strict_json(request) if request else None)
+        result = run_cycle(resume_request=strict_json(request) if request else None,
+                           test_request=test_request or None)
     except Exception:
         raise SystemExit("FT-D01 could not open its shared controller state") from None
     print("FT-D01:", result, flush=True)

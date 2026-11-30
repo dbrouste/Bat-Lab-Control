@@ -1,0 +1,142 @@
+"""Test-only entry point: real queues/locks, fake workers, no model calls."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from control_queue.development import DevelopmentQueue, resume_fingerprint
+from scripts.p5_ft_d01 import Cycle, run_cycle
+from scripts.p5_ft_d01_acceptance import digest, RECEIPT_VERSION
+from scripts.p5_ft_d01_api import LiveAPI
+from scripts.p5_ft_d01_scope import DEFINITION, hashes
+from scripts.p4_source_worker import WorkerCommandFailed
+from test_p5_ft_d01 import API
+
+
+class GateTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.api = API(self.root)
+        self.queue = DevelopmentQueue(self.root/'development.sqlite3')
+        self.queue.register(DEFINITION)
+        cycle = Cycle(self.api, self.queue, self.root, {})
+        baseline = cycle.baseline()
+        directory = cycle.workdir()
+        source, worker = cycle.stage_source(directory, baseline)
+        worker.generate('synthetic fixture', directory/'ignored')
+        files = cycle.staged_files(source)
+        saved = cycle.workdir()
+        cycle.write_snapshot(saved/'receipt', files)
+        cycle.save('BLOCKED_HUMAN', reason='single recovery candidate registered; no further recovery cycles authorized',
+                   generations=2, started=time.time(), resume_once={'candidate_only':True},
+                   candidate=hashes(files), candidate_dir=saved.name, candidate_stage='test')
+        self.before = self.queue.get('FT-D01')
+        self.expected = resume_fingerprint(self.before)
+        self.api.calls.clear()
+        self.api.reconcile_candidate = lambda path: {'outcome':'success','descendants':'stopped'}
+        def accepted(worker, source, snapshot, *, authorize):
+            authorize()
+            return {'version':RECEIPT_VERSION,'snapshot':digest(snapshot),'reference':'a'*64,'native':'b'*64}
+        patch('scripts.p5_ft_d01.accept', side_effect=accepted).start()
+        patch('ai_quota.runtime.emit').start()
+        self.addCleanup(patch.stopall)
+
+    def test_validation_only_never_generates_or_publishes(self):
+        with patch.object(Cycle,'generate',side_effect=AssertionError('no generation')), patch.object(Cycle,'publish',side_effect=AssertionError('no publication')):
+            self.assertEqual(run_cycle(self.api,test_request=self.expected),'BLOCKED_HUMAN')
+        row = self.queue.get('FT-D01')
+        self.assertEqual(row['evidence']['candidate_stage'],'approved')
+        self.assertEqual(row['evidence']['generations'],2)
+        self.assertEqual(row['evidence']['reviews'],1)
+        self.assertTrue(row['evidence']['review_outcome']['approved'])
+        self.assertEqual(row['evidence']['candidate'],self.before['evidence']['candidate'])
+        self.assertEqual(self.api.calls,['review'])
+        self.assertEqual(run_cycle(self.api,test_request=self.expected),'TEST_REFUSED')
+        self.assertEqual(run_cycle(self.api),'BLOCKED_HUMAN')
+        self.assertEqual(self.api.calls,['review'])
+
+    def test_failed_acceptance_stops_with_receipt_and_no_repair(self):
+        with patch('scripts.p5_ft_d01.accept',side_effect=WorkerCommandFailed('synthetic refusal')), patch.object(Cycle,'generate',side_effect=AssertionError('no repair')):
+            self.assertEqual(run_cycle(self.api,test_request=self.expected),'BLOCKED_HUMAN')
+        row = self.queue.get('FT-D01')
+        self.assertEqual(row['evidence']['failure']['operation'],'acceptance')
+        self.assertEqual(row['evidence']['candidate_stage'],'repair')
+        self.assertEqual(row['evidence']['generations'],2)
+        self.assertEqual(self.api.calls,[])
+
+    def test_review_refusal_retains_private_structured_feedback_and_no_generation(self):
+        from test_p5_ft_d01 import Worker
+        with patch.object(Worker,'generate',return_value='{"approved":false,"reason":"synthetic UI correction needed"}'):
+            self.assertEqual(run_cycle(self.api,test_request=self.expected),'BLOCKED_HUMAN')
+        row=self.queue.get('FT-D01')
+        self.assertEqual(row['evidence']['review_outcome']['reason'],'synthetic UI correction needed')
+        self.assertEqual(row['evidence']['candidate_stage'],'repair')
+        self.assertEqual(row['evidence']['generations'],2)
+
+    def test_changed_source_during_reconciliation_refuses_without_transition(self):
+        def changed(directory):
+            (directory/'receipt/bat_analyser/window.py').write_text('# changed')
+            return {'outcome':'success'}
+        self.api.reconcile_candidate = changed
+        self.assertEqual(run_cycle(self.api,test_request=self.expected),'TEST_REFUSED')
+        self.assertEqual(self.queue.get('FT-D01'),self.before)
+        self.assertEqual(self.api.calls,[])
+
+    def test_concurrent_claim_has_one_winner_and_preserves_generation_count(self):
+        def claim(_):
+            try:
+                DevelopmentQueue(self.root/'development.sqlite3').test_ft_d01(self.expected,{'at':1})
+                return True
+            except ValueError:
+                return False
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sum(pool.map(claim,range(2))),1)
+        self.assertEqual(self.queue.get('FT-D01')['evidence']['generations'],2)
+        self.assertEqual(self.queue.get('FT-D01')['attempts'],self.before['attempts']+1)
+
+    def test_interrupted_test_claim_terminalizes_before_same_request_replay(self):
+        self.queue.test_ft_d01(self.expected,{'at':1})
+        self.assertEqual(run_cycle(self.api,test_request=self.expected),'BLOCKED_HUMAN')
+        self.assertEqual(self.api.calls,[])
+
+    def test_request_drift_remote_ambiguity_and_deadline_refuse(self):
+        self.assertEqual(run_cycle(self.api,test_request='0'*64),'TEST_REFUSED')
+        self.api.head = 'a'*40
+        self.assertEqual(run_cycle(self.api,test_request=self.expected),'TEST_REFUSED')
+        self.api.head = None
+        self.queue.update('FT-D01','BLOCKED_HUMAN',error=self.before['last_error'],evidence={'started':1})
+        self.assertEqual(run_cycle(self.api,test_request=resume_fingerprint(self.queue.get('FT-D01'))),'TEST_REFUSED')
+        self.assertEqual(self.api.calls,[])
+
+    def test_review_timeout_keeps_uncertain_reservation(self):
+        self.api.timeout=True
+        self.assertEqual(run_cycle(self.api,test_request=self.expected),'BLOCKED_HUMAN')
+        row=self.queue.get('FT-D01')
+        self.assertEqual(row['evidence']['failure']['exception'],'TimeoutExpired')
+        self.assertEqual(row['evidence']['generations'],2)
+        self.assertEqual(self.api.manager.summary()['active'],1)
+
+    def test_observation_timeout_is_not_masked_by_worker_close(self):
+        from test_p5_ft_d01 import Worker
+        import subprocess
+        with patch('scripts.p5_ft_d01.accept',side_effect=subprocess.TimeoutExpired('private',1)),patch.object(Worker,'close',side_effect=OSError('private')):
+            self.assertEqual(run_cycle(self.api,test_request=self.expected),'BLOCKED_HUMAN')
+        self.assertEqual(self.queue.get('FT-D01')['evidence']['failure']['exception'],'TimeoutExpired')
+        self.assertEqual(self.api.calls,[])
+
+    def test_candidate_reconciliation_requires_both_closed_generation_reservations(self):
+        api=object.__new__(LiveAPI);api.quota=lambda:self.api.manager
+        directory=self.root/'FT-D01'/self.before['evidence']['candidate_dir']
+        with self.assertRaises(Exception):api.reconcile_candidate(directory)
+        with self.api.manager._transaction() as db:
+            db.execute("INSERT INTO sessions VALUES ('old','bat_lab','FT-D01:generation',1,2,'failure','NORMAL',NULL)")
+            db.execute("INSERT INTO sessions VALUES ('new','bat_lab','FT-D01:generation',3,4,'success','NORMAL',NULL)")
+        from subprocess import CompletedProcess
+        snapshot={'own':2,'items':[dict(pid=1,parent=0,born=0,name='root',associated=False),dict(pid=2,parent=1,born=5,name='controller',associated=False)]}
+        with patch.dict('os.environ',{'SystemRoot':str(self.root)}),patch('scripts.p5_ft_d01_api.subprocess.run',return_value=CompletedProcess([],0,json.dumps(snapshot),'')):
+            self.assertEqual(api.reconcile_candidate(directory)['outcome'],'success')

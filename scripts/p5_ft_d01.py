@@ -322,8 +322,10 @@ class Cycle:
                 try:
                     results = {"acceptance": accept(worker, source, expected,
                                                     authorize=self.api.authorize)}
-                except WorkerCommandFailed:
+                except WorkerCommandFailed as exc:
                     unchanged()
+                    if self.e.get("test_once"):
+                        self.failure(exc, "acceptance", directory)
                     self.save(candidate_stage="repair", repair_reason="tests")
                     return
                 unchanged()
@@ -332,8 +334,10 @@ class Cycle:
                     self.api.authorize()
                     try:
                         result = worker.run_tests(pattern)
-                    except WorkerCommandFailed:
+                    except WorkerCommandFailed as exc:
                         unchanged()
+                        if self.e.get("test_once"):
+                            self.failure(exc, "supplemental_tests", directory)
                         self.save(candidate_stage="repair", repair_reason="tests")
                         return
                     unchanged()
@@ -359,13 +363,29 @@ class Cycle:
                 "and a short nonempty reason."
             ), review=True)
             unchanged()
+            if self.e.get("test_once"):
+                try:
+                    decision = strict_json(review)
+                    if (type(decision) is dict and set(decision) == {"approved", "reason"}
+                            and type(decision["approved"]) is bool and type(decision["reason"]) is str
+                            and 0 < len(decision["reason"]) <= 2000):
+                        # Private structured decision; never emitted to Actions.
+                        self.save(review_outcome=decision)
+                except (ValueError, RecursionError):
+                    pass
             if not review_approved(review):
                 self.save(candidate_stage="repair", repair_reason="review", reviewed=False)
                 return
             self.save(candidate_stage="approved", reviewed=True, reviewed_dir=directory.name, patch=hashes(
                 {path: files[path] for path in changed}))
         finally:
-            worker.close()
+            if sys.exc_info()[0] is not None:
+                try:
+                    worker.close()
+                except Exception:
+                    pass
+            else:
+                worker.close()
 
     def remark(self, key, text):
         if not self.e.get(key):
@@ -551,7 +571,7 @@ class Cycle:
         self.publish(baseline, candidate)
 
 
-def run_cycle(api=None, *, resume_request=None):
+def run_cycle(api=None, *, resume_request=None, test_request=None):
     """Run exactly one fixed FT-D01 cycle using the shared development lock."""
     api = LiveAPI() if api is None else api
     trusted_state = api.state()
@@ -574,11 +594,39 @@ def run_cycle(api=None, *, resume_request=None):
             return "DEFINITION_COLLISION"
         record = queue.get(TASK_ID)
         resumed = False
+        testing = False
         if record["state"] in IN_FLIGHT and record["evidence"].get("resume_once"):
             cycle = Cycle(api, queue, state, record["evidence"])
-            cycle.fail_stop(InterruptedError(), "interrupted_recovery",
-                            "interrupted single recovery; reconcile descendants and quota; no automatic retry")
+            validating = bool(record["evidence"].get("test_once"))
+            cycle.fail_stop(InterruptedError(), "interrupted_validation" if validating else "interrupted_recovery",
+                            "interrupted FT-D01 validation; reconcile descendants and quota; no automatic retry" if validating
+                            else "interrupted single recovery; reconcile descendants and quota; no automatic retry")
             return cycle.stage
+        if test_request is not None:
+            try:
+                if (resume_request is not None or type(test_request) is not str
+                        or not re.fullmatch("[0-9a-f]{64}", test_request)
+                        or resume_fingerprint(record) != test_request):
+                    raise Refused("test request or expected state differs")
+                cycle = Cycle(api, queue, state, record["evidence"])
+                cycle.preflight()
+                if time.time() - cycle.e.get("started", 0) > WAIT_LIMIT:
+                    raise Refused("FT-D01 bounded cycle deadline expired")
+                if not api.quota_active() or api.quota().summary()["active"]:
+                    raise Refused("quota mode or active reservation refused")
+                baseline = cycle.restore("baseline_dir", cycle.e["baseline"])
+                candidate = cycle.restore("candidate_dir", cycle.e["candidate"])
+                patch_paths(hashes(baseline), hashes(candidate))
+                if api.base() != cycle.e["base"] or api.ref_target() != (None, None):
+                    raise Refused("test source or remote state differs")
+                proof = api.reconcile_candidate(state / TASK_ID / cycle.e["candidate_dir"])
+                cycle.restore("baseline_dir", cycle.e["baseline"])
+                cycle.restore("candidate_dir", cycle.e["candidate"])
+                queue.test_ft_d01(test_request, {"at": time.time(), "reconciled": proof})
+                record = queue.get(TASK_ID)
+                resumed = testing = True
+            except Exception:
+                return "TEST_REFUSED"
         if resume_request is not None:
             try:
                 cycle = Cycle(api, queue, state, record["evidence"])
@@ -626,15 +674,24 @@ def run_cycle(api=None, *, resume_request=None):
         try:
             if "started" not in cycle.e:
                 cycle.save(started=time.time())
-            cycle.execute()
+            if testing:
+                with runtime.ai_session():
+                    cycle.test_and_review(baseline, candidate)
+                cycle.stop("FT-D01 candidate validated; awaiting FT-D01-PR"
+                           if cycle.e.get("candidate_stage") == "approved"
+                           else "FT-D01 validation failed; inspect test/review receipts")
+            else:
+                cycle.execute()
         except runtime.QuotaDeferred as exc:
             if cycle.e.get("resume_once"):
-                cycle.fail_stop(exc, "quota", "single recovery quota admission deferred; no automatic retry")
+                cycle.fail_stop(exc, "quota", "FT-D01 validation quota deferred; existing receipts retained" if testing
+                                else "single recovery quota admission deferred; no automatic retry")
             else:
                 cycle.wait("WAITING_FOR_QUOTA", "quota admission deferred", exc.decision.retry_at or 0)
         except (RunnerWait, IsolationUnavailable) as exc:
             if cycle.e.get("resume_once"):
-                cycle.fail_stop(exc, "isolation_or_runner", "single recovery runner unavailable; no automatic retry")
+                cycle.fail_stop(exc, "isolation_or_runner", "FT-D01 validation runner unavailable; no automatic retry" if testing
+                                else "single recovery runner unavailable; no automatic retry")
             else:
                 cycle.wait("WAITING_FOR_RUNNER", "runner or MXC source boundary unavailable")
         except (subprocess.TimeoutExpired, KeyboardInterrupt, SystemExit) as exc:
