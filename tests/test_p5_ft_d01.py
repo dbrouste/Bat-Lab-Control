@@ -722,7 +722,13 @@ class GitHubAdapterTests(unittest.TestCase):
 class WorkerLaunchTests(unittest.TestCase):
     def test_upstream_probe_failure_revokes_worker_verification(self):
         worker = object.__new__(EvidenceWorker)
-        worker.directory = Path("synthetic-attempt")
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        worker.directory = Path(temporary.name)
+        worker.temp = worker.directory / "source" / ".worker-temp"
+        worker.temp.mkdir(parents=True)
+        worker.artifacts = worker.directory / "observations"
+        worker.artifacts.mkdir()
 
         def base_probe(*, review):
             worker.verified = True
@@ -743,7 +749,7 @@ class WorkerLaunchTests(unittest.TestCase):
             worker.home.mkdir()
             worker.repo.mkdir()
             worker.cli = "synthetic-mxc-client"
-            worker.env = {}
+            worker.env = {"TEMP": str(worker.temp), "TMP": str(worker.temp)}
             worker.verified = False
             output = worker.directory / "response.txt"
             output.write_text("synthetic", encoding="utf-8")

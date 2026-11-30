@@ -127,18 +127,31 @@ class DevelopmentQueue(Queue):
                 if key in record:
                     record[key] = json.loads(record[key])
             e = record.get("evidence", {})
+            initial = (record.get("last_error") == "single recovery candidate registered; no further recovery cycles authorized"
+                       and e.get("candidate_stage") == "test" and not e.get("test_once")
+                       and not e.get("failure") and not e.get("reference_retry"))
+            failure = e.get("failure") or {}
+            reference_retry = (record.get("last_error") == "FT-D01 validation failed; inspect test/review receipts"
+                               and e.get("candidate_stage") == "repair" and e.get("repair_reason") == "tests"
+                               and bool(e.get("test_once")) and not e.get("reference_retry")
+                               and failure.get("exception") == "ObservationCommandFailed"
+                               and failure.get("operation") == "acceptance" and failure.get("observation") == "reference"
+                               and failure.get("exit_code") == 1 and not e.get("acceptance_checkpoint"))
             if (resume_fingerprint(record) != expected or record.get("state") != "BLOCKED_HUMAN"
-                    or record.get("last_error") != "single recovery candidate registered; no further recovery cycles authorized"
-                    or e.get("generations") != 2 or e.get("candidate_stage") != "test"
+                    or not (initial or reference_retry) or e.get("generations") != 2
                     or not e.get("candidate") or not e.get("resume_once")
-                    or any(e.get(k) for k in ("reviews", "intent", "pr", "head", "publications", "failure", "test_once", "tests", "reviewed"))):
+                    or any(e.get(k) for k in ("reviews", "intent", "pr", "head", "publications", "tests", "reviewed"))):
                 raise ValueError("FT-D01 test state changed or is ambiguous")
             if db.execute("SELECT 1 FROM development_tasks WHERE state IN ('RUNNING','TESTING','REPAIRING','REVIEWING')").fetchone():
                 raise ValueError("shared development worker busy")
+            if reference_retry:
+                e["reference_retry"] = {"previous_test": e["test_once"], "failure": failure,
+                                        "candidate_dir": e["candidate_dir"]}
+                e.update(failure=None, candidate_stage="test")
             e["test_once"] = {"expected": expected, **reconciliation}
             db.execute("UPDATE development_tasks SET state='RUNNING',attempts=attempts+1,evidence=? WHERE id='FT-D01'",
                        (json.dumps(e, sort_keys=True),))
-            self.event(db, "FT-D01", "TEST_ONCE", e["test_once"], time.time())
+            self.event(db, "FT-D01", "TEST_REFERENCE_RETRY" if reference_retry else "TEST_ONCE", e["test_once"], time.time())
 
 
 @contextmanager

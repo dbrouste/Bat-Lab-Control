@@ -270,3 +270,69 @@ class GateTests(unittest.TestCase):
                 data=json.loads(db.execute("SELECT detail FROM journal WHERE kind='TEST_REFUSED' ORDER BY seq DESC LIMIT 1").fetchone()[0])
             self.assertEqual((data['phase'],data['reason']),('claim',reason))
         self.assertEqual(self.queue.get('FT-D01'),self.before)
+
+    def test_private_artifact_policy_keeps_all_denials_and_source_read_only(self):
+        import tomllib
+        from scripts.p5_ft_d01_api import EvidenceWorker
+        worker=object.__new__(EvidenceWorker)
+        worker.directory=self.root/'policy';worker.directory.mkdir()
+        worker.repo=worker.directory/'source';worker.repo.mkdir()
+        worker.home=worker.directory/'codex-home';worker.home.mkdir()
+        worker.temp=worker.repo/'.worker-temp';worker.temp.mkdir()
+        worker.env={'TEMP':str(worker.temp),'TMP':str(worker.temp)};worker.verified=True
+        worker.configure(review=True)
+        data=tomllib.loads((worker.home/'config.toml').read_text())
+        fs=data['permissions']['p4-source']['filesystem']
+        for name in (':root',':tmpdir',':slash_tmp'):self.assertEqual(fs[name],'deny')
+        self.assertEqual(fs[str(worker.repo)],'read')
+        self.assertEqual(fs[str(worker.home)],'deny')
+        self.assertEqual(fs[str(worker.directory/'upstream')],'read')
+        self.assertEqual(fs[str(worker.directory/'observations')],'write')
+        self.assertFalse(data['permissions']['p4-source']['network']['enabled'])
+        self.assertEqual(worker.env['TEMP'],str(worker.temp))
+        self.assertEqual(worker.env['TMP'],str(worker.temp))
+        self.assertFalse(worker.verified)
+
+    def test_python_artifact_bootstrap_preserves_argv_and_temp_environment(self):
+        import os,subprocess,sys
+        from scripts.p5_ft_d01_api import EvidenceWorker
+        worker=object.__new__(EvidenceWorker);worker.artifacts=self.root/'observations';worker.artifacts.mkdir()
+        before={k:os.environ.get(k) for k in ('TEMP','TMP','TMPDIR')}
+        program="import sys,tempfile,json;print(json.dumps({'argv':sys.argv,'temp':tempfile.gettempdir()}))"
+        args=worker.artifact_args([sys.executable,'-I','-B','-c',program,'with space','last'])
+        result=subprocess.run(args,capture_output=True,text=True,check=True)
+        data=json.loads(result.stdout)
+        self.assertEqual(data['argv'],['-c','with space','last'])
+        self.assertEqual(Path(data['temp']),worker.artifacts)
+        self.assertEqual(before,{k:os.environ.get(k) for k in before})
+        script=self.root/'script.py';script.write_text(program)
+        result=subprocess.run(worker.artifact_args([sys.executable,'-I','-B',script,'arg']),capture_output=True,text=True,check=True)
+        self.assertEqual(json.loads(result.stdout)['argv'],[str(script),'arg'])
+
+    def test_observe_accepts_only_owned_artifact_root_and_cleans_its_child(self):
+        from types import SimpleNamespace
+        from scripts.p5_ft_d01_acceptance import observe
+        source=self.root/'observe'/'source';source.mkdir(parents=True)
+        artifacts=source.parent/'observations';artifacts.mkdir()
+        def run(args):Path(args[-1]).write_text('{"synthetic":true}')
+        worker=SimpleNamespace(artifacts=artifacts,run_observation=run)
+        self.assertEqual(observe(worker,source,'reference'),{'synthetic':True})
+        self.assertEqual(list(artifacts.iterdir()),[])
+        worker.artifacts=self.root/'other-artifacts';worker.artifacts.mkdir()
+        with self.assertRaises(WorkerCommandFailed):observe(worker,source,'reference')
+
+    def test_reference_retry_is_explicit_bounded_and_preserves_original_receipt(self):
+        from scripts.p5_ft_d01_api import ObservationCommandFailed
+        with patch('scripts.p5_ft_d01.accept',side_effect=ObservationCommandFailed(1,'reference')):
+            self.assertEqual(run_cycle(self.api,test_request=self.expected),'BLOCKED_HUMAN')
+        first=self.queue.get('FT-D01');failure=first['evidence']['failure']
+        request=resume_fingerprint(first)
+        with patch('scripts.p5_ft_d01.accept',side_effect=ObservationCommandFailed(1,'reference')):
+            self.assertEqual(run_cycle(self.api,test_request=request),'BLOCKED_HUMAN')
+        after=self.queue.get('FT-D01');e=after['evidence']
+        self.assertEqual(e['generations'],2)
+        self.assertEqual(e['candidate'],self.before['evidence']['candidate'])
+        self.assertEqual(e['reference_retry']['failure'],failure)
+        self.assertTrue((self.root/'FT-D01'/failure['directory']/'failure.json').is_file())
+        self.assertEqual(run_cycle(self.api,test_request=resume_fingerprint(after)),'TEST_REFUSED')
+        self.assertEqual(self.api.calls,[])
