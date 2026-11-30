@@ -102,6 +102,45 @@ class Cycle:
         finally:
             self.stop(reason)
 
+    def test_refusal(self, exc, phase):
+        """Bounded pre-claim evidence without changing task state or its nonce."""
+        reasons = {
+            "live issue authorization revoked": "authorization_revoked",
+            "FT-D01 requires the deployed controller on main": "deployment_identity",
+            "controller source differs from protected main": "controller_identity",
+            "host worker inventory unavailable or busy": "host_busy",
+            "required runner unavailable or busy": "runner_busy",
+            "another maintenance run is active": "maintenance_busy",
+            "runner job identity unavailable": "runner_identity",
+            "legacy descendants not verified stopped": "descendants_uncertain",
+            "legacy reservation not unambiguously closed in failure": "reservations_uncertain",
+            "shared development worker busy": "development_busy",
+            "FT-D01 test state changed or is ambiguous": "task_changed",
+            "test request or expected state differs": "request_changed",
+            "FT-D01 bounded cycle deadline expired": "task_deadline",
+            "quota mode or active reservation refused": "quota_busy",
+            "test source or remote state differs": "remote_changed",
+        }
+        data = {"version": 1, "phase": phase, "exception": type(exc).__name__[:64]}
+        if isinstance(exc, (Refused, RunnerWait, ValueError)):
+            data["reason"] = reasons.get(str(exc), "other_fixed_refusal")
+        if isinstance(exc, HttpFailure):
+            data["http_status"] = exc.status if type(exc.status) is int and 0 <= exc.status <= 599 else 0
+            data["repository"] = exc.repo if exc.repo in {"dbrouste/Bat-Lab-Control", "dbrouste/Bat-Acoustic-Analyser", "dbrouste/bat_full_spectrum_processing"} else "unknown"
+        try:
+            directory = self.workdir()
+            with (directory / "test-refusal.json").open("x", encoding="utf-8") as stream:
+                json.dump(data, stream, sort_keys=True)
+            data["directory"] = directory.name
+        except Exception as error:
+            data["receipt_error"] = type(error).__name__[:64]
+        try:
+            with self.queue.transaction() as db:
+                self.queue.event(db, TASK_ID, "TEST_REFUSED", data, time.time())
+        except Exception:
+            data["journal_unavailable"] = True
+        print("FT_D01_TEST_REFUSAL: " + json.dumps(data, sort_keys=True), flush=True)
+
     def failure(self, exc, operation, directory=None, *, cleanup_error=None):
         # No exception message, argv, stdout or stderr can enter this receipt.
         receipt = {"version": 1, "operation": operation, "stage": self.stage,
@@ -634,26 +673,39 @@ def run_cycle(api=None, *, resume_request=None, test_request=None):
                 return "REQUEST_REFUSED"
         if test_request is not None:
             claimed = False
+            phase = "request"
+            cycle = Cycle(api, queue, state, record["evidence"])
             try:
                 if (resume_request is not None or type(test_request) is not str
                         or not re.fullmatch("[0-9a-f]{64}", test_request)
                         or resume_fingerprint(record) != test_request):
                     raise Refused("test request or expected state differs")
-                cycle = Cycle(api, queue, state, record["evidence"])
-                cycle.preflight()
+                phase = "authorization"
+                api.authorize()
+                phase = "runner"
+                api.runner()
+                phase = "deadline"
                 if time.time() - cycle.e.get("started", 0) > WAIT_LIMIT:
                     raise Refused("FT-D01 bounded cycle deadline expired")
+                phase = "quota"
                 if not api.quota_active() or api.quota().summary()["active"]:
                     raise Refused("quota mode or active reservation refused")
+                phase = "baseline"
                 baseline = cycle.restore("baseline_dir", cycle.e["baseline"])
+                phase = "candidate"
                 candidate = cycle.restore("candidate_dir", cycle.e["candidate"])
+                phase = "scope"
                 patch_paths(hashes(baseline), hashes(candidate))
+                phase = "remote"
                 if api.base() != cycle.e["base"] or api.ref_target() != (None, None):
                     raise Refused("test source or remote state differs")
+                phase = "descendants"
                 proof = api.reconcile_candidate(state / TASK_ID / cycle.e["candidate_dir"])
+                phase = "rehash"
                 cycle.restore("baseline_dir", cycle.e["baseline"])
                 cycle.restore("candidate_dir", cycle.e["candidate"])
                 reconciliation = {"at": time.time(), "reconciled": proof}
+                phase = "claim"
                 queue.test_ft_d01(test_request, reconciliation)
                 claimed = True
                 cycle.e["test_once"] = {"expected": test_request, **reconciliation}
@@ -663,6 +715,7 @@ def run_cycle(api=None, *, resume_request=None, test_request=None):
                 if claimed:
                     cycle.fail_stop(exc, "validation_claim", "FT-D01 validation claim interrupted; no automatic retry")
                     return cycle.stage
+                cycle.test_refusal(exc, phase)
                 return "TEST_REFUSED"
         if resume_request is not None:
             try:

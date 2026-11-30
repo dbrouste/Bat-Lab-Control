@@ -44,6 +44,7 @@ class GateTests(unittest.TestCase):
             return {'version':RECEIPT_VERSION,'snapshot':digest(snapshot),'reference':'a'*64,'native':'b'*64}
         patch('scripts.p5_ft_d01.accept', side_effect=accepted).start()
         patch('ai_quota.runtime.emit').start()
+        patch('builtins.print').start()
         self.addCleanup(patch.stopall)
 
     def test_validation_only_never_generates_or_publishes(self):
@@ -230,3 +231,42 @@ class GateTests(unittest.TestCase):
         cycle.failure(caught.exception,'acceptance')
         failure=self.queue.get('FT-D01')['evidence']['failure']
         self.assertEqual((failure['exit_code'],failure['observation']),(9,'native'))
+
+    def test_preclaim_refusal_records_exact_phase_without_changing_state(self):
+        from scripts.p5_ft_d01_api import RunnerWait
+        self.api.runner_error=RunnerWait('host worker inventory unavailable or busy')
+        self.assertEqual(run_cycle(self.api,test_request=self.expected),'TEST_REFUSED')
+        self.assertEqual(self.queue.get('FT-D01'),self.before)
+        with self.queue.transaction() as db:
+            data=json.loads(db.execute("SELECT detail FROM journal WHERE kind='TEST_REFUSED' ORDER BY seq DESC LIMIT 1").fetchone()[0])
+        self.assertEqual((data['phase'],data['reason']),('runner','host_busy'))
+        self.assertTrue((self.root/'FT-D01'/data['directory']/'test-refusal.json').is_file())
+
+    def test_preclaim_http_refusal_has_status_but_no_raw_error(self):
+        from scripts.p5_ft_d01_api import HttpFailure
+        with patch.object(self.api,'authorize',side_effect=HttpFailure(403,'dbrouste/Bat-Lab-Control')):
+            self.assertEqual(run_cycle(self.api,test_request=self.expected),'TEST_REFUSED')
+        self.assertEqual(self.queue.get('FT-D01'),self.before)
+        with self.queue.transaction() as db:
+            data=json.loads(db.execute("SELECT detail FROM journal WHERE kind='TEST_REFUSED' ORDER BY seq DESC LIMIT 1").fetchone()[0])
+        self.assertEqual((data['phase'],data['http_status']),('authorization',403))
+
+    def test_refusal_receipt_io_failure_does_not_unlock_or_leak_message(self):
+        from scripts.p5_ft_d01_api import RunnerWait
+        self.api.runner_error=RunnerWait('SECRET')
+        with patch.object(Cycle,'workdir',side_effect=OSError('SECRET')):
+            self.assertEqual(run_cycle(self.api,test_request=self.expected),'TEST_REFUSED')
+        self.assertEqual(self.queue.get('FT-D01'),self.before)
+        with self.queue.transaction() as db:
+            data=json.loads(db.execute("SELECT detail FROM journal WHERE kind='TEST_REFUSED' ORDER BY seq DESC LIMIT 1").fetchone()[0])
+        self.assertEqual(data['receipt_error'],'OSError')
+        self.assertNotIn('SECRET',json.dumps(data))
+
+    def test_claim_value_errors_distinguish_contention_from_changed_state(self):
+        for message,reason in [('shared development worker busy','development_busy'),('FT-D01 test state changed or is ambiguous','task_changed')]:
+            with patch.object(DevelopmentQueue,'test_ft_d01',side_effect=ValueError(message)):
+                self.assertEqual(run_cycle(self.api,test_request=self.expected),'TEST_REFUSED')
+            with self.queue.transaction() as db:
+                data=json.loads(db.execute("SELECT detail FROM journal WHERE kind='TEST_REFUSED' ORDER BY seq DESC LIMIT 1").fetchone()[0])
+            self.assertEqual((data['phase'],data['reason']),('claim',reason))
+        self.assertEqual(self.queue.get('FT-D01'),self.before)
