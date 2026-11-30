@@ -118,6 +118,28 @@ class DevelopmentQueue(Queue):
                        (json.dumps(evidence, sort_keys=True),))
             self.event(db, "FT-D01", "RESUME_ONCE", reconciliation, time.time())
 
+    def test_ft_d01(self, expected, reconciliation):
+        """Atomically claim only the candidate left by the explicit recovery."""
+        with self.transaction() as db:
+            row = db.execute("SELECT * FROM development_tasks WHERE id='FT-D01'").fetchone()
+            record = dict(row) if row else {}
+            for key in ("definition", "evidence"):
+                if key in record:
+                    record[key] = json.loads(record[key])
+            e = record.get("evidence", {})
+            if (resume_fingerprint(record) != expected or record.get("state") != "BLOCKED_HUMAN"
+                    or record.get("last_error") != "single recovery candidate registered; no further recovery cycles authorized"
+                    or e.get("generations") != 2 or e.get("candidate_stage") != "test"
+                    or not e.get("candidate") or not e.get("resume_once")
+                    or any(e.get(k) for k in ("reviews", "intent", "pr", "head", "publications", "failure", "test_once", "tests", "reviewed"))):
+                raise ValueError("FT-D01 test state changed or is ambiguous")
+            if db.execute("SELECT 1 FROM development_tasks WHERE state IN ('RUNNING','TESTING','REPAIRING','REVIEWING')").fetchone():
+                raise ValueError("shared development worker busy")
+            e["test_once"] = {"expected": expected, **reconciliation}
+            db.execute("UPDATE development_tasks SET state='RUNNING',attempts=attempts+1,evidence=? WHERE id='FT-D01'",
+                       (json.dumps(e, sort_keys=True),))
+            self.event(db, "FT-D01", "TEST_ONCE", e["test_once"], time.time())
+
 
 @contextmanager
 def cycle_lock(path):

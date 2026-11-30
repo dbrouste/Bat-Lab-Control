@@ -36,7 +36,7 @@ CONTROLLER_FILES = (
     "control_queue/controller.py", "control_queue/schema.py", "ai_quota/runtime.py",
     "ai_quota/provider.py", "ai_quota/engine.py", "ai_quota/example.toml",
     ".github/workflows/p5-ft-d01.yml",
-    "tests/test_p5_ft_d01.py", "tests/test_p5_ft_d01_acceptance.py", "tests/test_p5_ft_d01_resume.py", "scripts/audit_workflows.py",
+    "tests/test_p5_ft_d01.py", "tests/test_p5_ft_d01_acceptance.py", "tests/test_p5_ft_d01_resume.py", "tests/test_p5_ft_d01_gate.py", "scripts/audit_workflows.py",
 )
 RUNNER = "NUCBOX_K8"
 RUNNER_ID = 21
@@ -586,6 +586,13 @@ class ModelCommandFailed(WorkerCommandFailed):
         super().__init__("isolated FT-D01 model command failed")
 
 
+class ObservationCommandFailed(WorkerCommandFailed):
+    def __init__(self, returncode, mode=None):
+        self.returncode = returncode
+        self.observation = mode if mode in {"reference", "candidate", "native"} else "unknown"
+        super().__init__("isolated observation process failed")
+
+
 class EvidenceWorker(SourceWorker):
     """Use the original MXC worker with one additional read grant."""
 
@@ -636,7 +643,7 @@ print('UPSTREAM_READ')
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             timeout=120)
         if result.returncode != 0:
-            raise WorkerCommandFailed("isolated diagnostic process failed")
+            raise ObservationCommandFailed(result.returncode, args[4] if len(args) > 4 else None)
 
     def generate(self, prompt, output, *, review=False, timeout=900):
         if not self.verified:
@@ -721,13 +728,22 @@ class LiveAPI:
         """Read-only proof for the single legacy generation; runner() ran first."""
         if checked_stat(directory / "generation.txt").st_size != 0:
             raise Refused("legacy generation output changed")
+        return self.reconcile_generations(directory, candidate=False)
+
+    def reconcile_candidate(self, directory):
+        return self.reconcile_generations(directory, candidate=True)
+
+    def reconcile_generations(self, directory, *, candidate):
         database = self.quota().database
         checked_stat(Path(database))
         with closing(sqlite3.connect(Path(database).as_uri() + "?mode=ro", uri=True)) as db:
-            rows = db.execute("SELECT id,started,finished,outcome FROM sessions WHERE task='FT-D01:generation'").fetchall()
+            rows = db.execute("SELECT id,started,finished,outcome FROM sessions WHERE task='FT-D01:generation' ORDER BY started").fetchall()
             active = db.execute("SELECT COUNT(*) FROM sessions WHERE finished IS NULL").fetchone()[0]
-        if len(rows) != 1 or active or rows[0][2] is None or rows[0][3] != "failure":
+        if (active or len(rows) != (2 if candidate else 1)
+                or any(r[2] is None for r in rows)
+                or [r[3] for r in rows] != (["failure", "success"] if candidate else ["failure"])):
             raise Refused("legacy reservation not unambiguously closed in failure")
+        row = rows[-1]
         # Prove lineage for every process born since admission, including
         # non-Python orphans with no attempt identity in their command line.
         program = r'''
@@ -754,12 +770,12 @@ $rows = @($items | ForEach-Object {
         if result.returncode or len(result.stdout) > 1024 * 1024:
             raise Refused("legacy descendants not verified stopped")
         try:
-            clear = recovery_quiescent(json.loads(result.stdout), rows[0][1])
+            clear = recovery_quiescent(json.loads(result.stdout), row[1])
         except (ValueError, TypeError, RecursionError):
             clear = False
         if not clear:
             raise Refused("legacy descendants not verified stopped")
-        return {"reservation": rows[0][0], "finished": rows[0][2], "outcome": "failure",
+        return {"reservation": row[0], "finished": row[2], "outcome": row[3],
                 "descendants": "stopped", "remote": "absent"}
 
     def request(self, repo, endpoint, *, method="GET", data=None, policy=False, missing=False,

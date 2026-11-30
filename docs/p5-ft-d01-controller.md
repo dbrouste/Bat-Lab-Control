@@ -137,6 +137,31 @@ registering a candidate, or on failure/deferral, without tests, review, repair o
 publication of that candidate. Subsequent workflow invocations remain terminal.
 An explicit later authorization is required to process the saved candidate.
 
+### Explicit test and review gate
+
+After owner authorization, set trusted repository variable `BATLAB_P5_FTD01_TEST`
+to the complete terminal record's `resume_fingerprint` and dispatch the existing
+workflow on protected main. It is mutually exclusive with the legacy resume
+request. The gate accepts only the candidate checkpoint produced by that
+recovery: two generations, no candidate tests/reviews/publication yet, and the
+exact expected terminal reason. It verifies immutable baseline/candidate hashes,
+unchanged target base, absent reserved branch/PR, deadline, runner, active quota
+mode, closed failed/successful generation reservations and stopped descendants.
+The shared lock covers reconciliation and an atomic claim; all counters and
+receipts remain intact. Changed state, replay or concurrent claim is refused.
+
+This gate calls only `test_and_review`: one independent synthetic acceptance
+harness for DSP/UI/cache, supplemental suites, then a fresh read-only review
+under normal quota admission and `ai_session`. It never enters the generation,
+repair or publication loop. Independent review feedback is a bounded structured
+private queue field and is never printed to Actions. Child observation failures
+retain a numeric exit code in the bounded failure receipt. On approval or any
+failure/deferral, the record returns to `BLOCKED_HUMAN` with the candidate and
+its receipts preserved. An interrupted gate terminalizes before replay checks,
+even if receipt storage fails. Remove the consumed repository variable after
+observing the result. A correction or publication requires a separate explicit
+transition and reconciliation; this test gate grants neither.
+
 Local `failure.json` receipts contain only the fixed operation/stage, exception
 type, generation count, numeric exit/OS error codes and recognized diagnostic
 categories. The queue stores their directory and the same bounded metadata.
