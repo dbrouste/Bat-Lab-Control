@@ -149,6 +149,11 @@ class GateTests(unittest.TestCase):
                 self.assertEqual(run_cycle(self.api,resume_request=resume,test_request=test),'BLOCKED_HUMAN')
         self.assertEqual(self.api.calls,[])
 
+    def test_invalid_request_also_cannot_hold_an_ordinary_interrupted_cycle(self):
+        self.queue.update('FT-D01','RUNNING',evidence={'resume_once':None})
+        self.assertEqual(run_cycle(self.api,test_request='x'*300),'BLOCKED_HUMAN')
+        self.assertEqual(self.api.calls,[])
+
     def test_request_drift_remote_ambiguity_and_deadline_refuse(self):
         self.assertEqual(run_cycle(self.api,test_request='0'*64),'TEST_REFUSED')
         self.api.head = 'a'*40

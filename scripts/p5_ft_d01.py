@@ -601,8 +601,11 @@ def run_cycle(api=None, *, resume_request=None, test_request=None):
         record = queue.get(TASK_ID)
         resumed = False
         testing = False
-        if record["state"] in IN_FLIGHT and record["evidence"].get("resume_once"):
+        if record["state"] in IN_FLIGHT:
             cycle = Cycle(api, queue, state, record["evidence"])
+            if not record["evidence"].get("resume_once"):
+                cycle.stop("interrupted FT-D01; reconcile descendants, quota and remote intent")
+                return cycle.stage
             validating = bool(record["evidence"].get("test_once"))
             cycle.fail_stop(InterruptedError(), "interrupted_validation" if validating else "interrupted_recovery",
                             "interrupted FT-D01 validation; reconcile descendants and quota; no automatic retry" if validating
@@ -685,9 +688,6 @@ def run_cycle(api=None, *, resume_request=None, test_request=None):
         if record["state"] in TERMINAL:
             return record["state"]
         cycle = Cycle(api, queue, state, record["evidence"])
-        if record["state"] in IN_FLIGHT and not resumed:
-            cycle.stop("interrupted FT-D01; reconcile descendants, quota and remote intent")
-            return cycle.stage
         if record["retry_at"] > time.time():
             return record["state"]
         if not resumed and not queue.claim(lambda task: task["id"] == TASK_ID):
