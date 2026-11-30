@@ -162,7 +162,7 @@ even if receipt storage fails. Remove the consumed repository variable after
 observing the result. A correction or publication requires a separate explicit
 transition and reconciliation; this test gate grants neither.
 
-### Proposed isolated observation outputs — pending owner approval
+### Isolated observation outputs — owner-approved scope
 
 The reference computation completed but writing its synthetic JSON output under
 the denied temporary directory raised PermissionError. Removing the `:tmpdir`
@@ -182,8 +182,10 @@ continued denial of the old temporary canary, source writes, upstream writes,
 credential reads and the existing outside canary. Failure revokes verification;
 there is no fallback to a broader sandbox. Parent artifact reads remain bounded
 and confined to per-observation children, with normal exit/uncertain-worker
-cleanup rules. Native verification and deployment require the owner's explicit
-approval of this one additional private write enclave.
+cleanup rules. The owner explicitly approved this one private write enclave on 1 December
+2026. A native diagnostic passed all canaries and completed the reference
+computation and artifact output; task state and source counters stayed unchanged.
+Deployment still requires independent review and protected CI.
 
 After the infrastructure fix is proven, one explicit CAS may retry only the
 first reference-child exit-1 failure, before any candidate tests/review. It
