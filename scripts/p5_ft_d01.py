@@ -90,17 +90,23 @@ class Cycle:
     def stop(self, reason):
         self.save("BLOCKED_HUMAN", reason=reason)
 
-    def failure(self, exc, operation, directory=None):
+    def failure(self, exc, operation, directory=None, *, cleanup_error=None):
         # No exception message, argv, stdout or stderr can enter this receipt.
         receipt = {"version": 1, "operation": operation, "stage": self.stage,
                    "exception": type(exc).__name__[:64],
                    "generations": self.e.get("generations", 0)}
         code = getattr(exc, "returncode", None)
-        if type(code) is int:
+        if type(code) is int and -(2**31) <= code < 2**32:
             receipt["exit_code"] = code
+        def numeric(value):
+            return value if type(value) is int and -(2**31) <= value < 2**32 else None
         if isinstance(exc, OSError):
-            receipt["errno"] = exc.errno
-            receipt["winerror"] = getattr(exc, "winerror", None)
+            receipt["errno"] = numeric(exc.errno)
+            receipt["winerror"] = numeric(getattr(exc, "winerror", None))
+        if cleanup_error is not None:
+            receipt["output_cleanup_errno"] = numeric(cleanup_error.errno)
+            receipt["output_cleanup_winerror"] = numeric(getattr(cleanup_error, "winerror", None))
+            receipt["output_confined"] = True
         from scripts.p5_ft_d01_api import ModelCommandFailed
         if isinstance(exc, ModelCommandFailed):
             receipt["diagnostics"] = exc.diagnostics
@@ -209,18 +215,25 @@ class Cycle:
                                quota=self.quota, snapshot=snap,
                                observation=not self.api.quota_active()):
             self.save(**{count: self.e.get(count, 0) + 1})
-            output = directory / ("review.json" if review else "generation.txt")
+            # CLI final messages are private host output, never source/receipt
+            # artifacts. MXC denies this home even to a writable model worker.
+            private = directory / "codex-home"
+            private.mkdir(exist_ok=True)
+            check_directory(private, anchor=self.state)
+            output = private / ("review.json" if review else "generation.txt")
             try:
                 result = worker.generate(prompt, output, review=review)
-            except Exception as exc:
-                try:
-                    self.failure(exc, "review" if review else "generation", directory)
-                except Exception:
-                    pass  # Never mask an uncertain timeout before admission sees it.
+            except BaseException as exc:
+                cleanup_error = None
                 try:
                     output.unlink(missing_ok=True)
-                except OSError:
-                    pass  # Outside MXC source; never copied into receipts or Actions.
+                except OSError as error:
+                    cleanup_error = error  # Confined outside all source exports.
+                try:
+                    self.failure(exc, "review" if review else "generation", directory,
+                                 cleanup_error=cleanup_error)
+                except Exception:
+                    pass  # Never mask an uncertain timeout before admission sees it.
                 raise
             output.unlink(missing_ok=True)
             return result
@@ -549,6 +562,11 @@ def run_cycle(api=None, *, resume_request=None):
             return "DEFINITION_COLLISION"
         record = queue.get(TASK_ID)
         resumed = False
+        if record["state"] in IN_FLIGHT and record["evidence"].get("resume_once"):
+            cycle = Cycle(api, queue, state, record["evidence"])
+            cycle.failure(InterruptedError(), "interrupted_recovery")
+            cycle.stop("interrupted single recovery; reconcile descendants and quota; no automatic retry")
+            return cycle.stage
         if resume_request is not None:
             try:
                 cycle = Cycle(api, queue, state, record["evidence"])

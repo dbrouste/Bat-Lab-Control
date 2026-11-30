@@ -92,6 +92,7 @@ class ResumeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.queue.resume_ft_d01(self.request['expected'], {})
         self.assertEqual(self.queue.get('FT-D01')['attempts'], self.before['attempts'] + 1)
+        self.assertEqual(run_cycle(self.api, resume_request=self.request), 'BLOCKED_HUMAN')
         self.assertEqual(run_cycle(self.api), 'BLOCKED_HUMAN')
         self.assertEqual(self.api.calls, [])  # Crash after CAS never starts a later generation.
 
@@ -128,8 +129,46 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(row['evidence']['failure']['receipt_io_error'], 'OSError')
         self.assertEqual(self.api.manager.summary()['active'], 1)
         directory = self.root/'FT-D01'/row['evidence']['failure']['directory']
-        self.assertFalse((directory/'generation.txt').exists())
+        self.assertFalse((directory/'codex-home/generation.txt').exists())
         self.assertNotIn('SECRET', json.dumps(row))
+
+    def _interrupt(self, exc, *, deny_unlink=False):
+        original = Path.unlink
+        def unlink(path, *args, **kwargs):
+            if deny_unlink and path.name == 'generation.txt':
+                raise PermissionError(13, 'SECRET CLEANUP ERROR')
+            return original(path, *args, **kwargs)
+        def fail(worker, prompt, output, **kwargs):
+            output.write_text('RAW PRIVATE MESSAGE')
+            raise exc
+        with patch.object(Path, 'unlink', unlink), patch.object(Worker, 'generate', fail):
+            self.assertEqual(run_cycle(self.api, resume_request=self.request), 'BLOCKED_HUMAN')
+        row = self.queue.get('FT-D01')
+        failure = row['evidence']['failure']
+        self.assertEqual(failure['exception'], type(exc).__name__)
+        self.assertEqual(self.api.manager.summary()['active'], 1)
+        self.assertNotIn('SECRET', json.dumps(row))
+        output = self.root/'FT-D01'/failure['directory']/'codex-home/generation.txt'
+        self.assertEqual(output.exists(), deny_unlink)
+        if deny_unlink:
+            self.assertEqual(failure['output_cleanup_errno'], 13)
+            self.assertTrue(failure['output_confined'])
+
+    def test_keyboard_interrupt_cleans_output_and_keeps_uncertain_reservation(self):
+        self._interrupt(KeyboardInterrupt('SECRET'))
+
+    def test_system_exit_unlink_failure_confines_output_without_masking_exit(self):
+        self._interrupt(SystemExit('SECRET'), deny_unlink=True)
+
+    def test_os_error_attributes_are_numeric_only(self):
+        error = OSError('SECRET')
+        error.errno, error.winerror = 'SECRET', {'secret':'SECRET'}
+        cycle = Cycle(self.api, self.queue, self.root, self.before['evidence'])
+        cycle.failure(error, 'generation')
+        failure = self.queue.get('FT-D01')['evidence']['failure']
+        self.assertIsNone(failure['errno'])
+        self.assertIsNone(failure['winerror'])
+        self.assertNotIn('SECRET', json.dumps(failure))
 
     def test_source_is_rehashed_after_process_reconciliation(self):
         def reconcile(directory):
@@ -153,6 +192,9 @@ class ResumeTests(unittest.TestCase):
         self.assertTrue(recovery_quiescent(snapshot, 10))
         rows.append(row(4,1,1,'codex-windows-sandbox-service.exe'))
         rows[-2] = row(3,4,20)
+        self.assertFalse(recovery_quiescent(snapshot, 10))
+        rows.append(row(5,4,5,'older-intermediary.exe'))
+        rows[-3] = row(3,5,20)
         self.assertFalse(recovery_quiescent(snapshot, 10))
 
     def test_evidence_worker_retains_existing_signature_and_discards_raw_streams(self):

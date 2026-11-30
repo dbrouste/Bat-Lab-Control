@@ -549,10 +549,17 @@ def recovery_quiescent(snapshot, started):
             seen.add(row["pid"])
             if row["name"].lower() == "codex-windows-sandbox-service.exe":
                 return False
-            if row["born"] < started:
+            if row["pid"] == 0:
                 break
             parent = processes.get(row["parent"])
-            if not parent or parent["born"] >= row["born"]:
+            if not parent:
+                # A pre-existing orphan cannot be a descendant of this turn.
+                # Trace every available older intermediary first so a live
+                # sandbox service can never hide behind an age cutoff.
+                if row["born"] < started:
+                    break
+                return False
+            if parent["born"] >= row["born"]:
                 return False
             row = parent
     return True
