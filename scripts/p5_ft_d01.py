@@ -329,6 +329,8 @@ class Cycle:
                     self.save(candidate_stage="repair", repair_reason="tests")
                     return
                 unchanged()
+                if self.e.get("test_once"):
+                    self.save(acceptance_checkpoint=dict(results))
                 suites = [("test_tracker_evidence.py", 4), ("test_tracker_evidence_ui.py", 3)]
                 for pattern, minimum in suites:
                     self.api.authorize()
@@ -348,6 +350,8 @@ class Cycle:
                         self.save(candidate_stage="repair", repair_reason="tests")
                         return
                     results[pattern] = count
+                    if self.e.get("test_once"):
+                        self.save(acceptance_checkpoint=dict(results))
                 self.save(candidate_stage="review", tests=results)
             self.quota_preflight()
             self.preflight()
@@ -602,7 +606,19 @@ def run_cycle(api=None, *, resume_request=None, test_request=None):
                             "interrupted FT-D01 validation; reconcile descendants and quota; no automatic retry" if validating
                             else "interrupted single recovery; reconcile descendants and quota; no automatic retry")
             return cycle.stage
+        # Decode operator configuration only after interrupted claims are stopped.
+        if (test_request is not None and (type(test_request) is not str or len(test_request) > 64)
+                or resume_request is not None and test_request is not None):
+            return "REQUEST_REFUSED"
+        if type(resume_request) is str:
+            if len(resume_request) > 256:
+                return "REQUEST_REFUSED"
+            try:
+                resume_request = strict_json(resume_request)
+            except (ValueError, RecursionError):
+                return "REQUEST_REFUSED"
         if test_request is not None:
+            claimed = False
             try:
                 if (resume_request is not None or type(test_request) is not str
                         or not re.fullmatch("[0-9a-f]{64}", test_request)
@@ -622,10 +638,16 @@ def run_cycle(api=None, *, resume_request=None, test_request=None):
                 proof = api.reconcile_candidate(state / TASK_ID / cycle.e["candidate_dir"])
                 cycle.restore("baseline_dir", cycle.e["baseline"])
                 cycle.restore("candidate_dir", cycle.e["candidate"])
-                queue.test_ft_d01(test_request, {"at": time.time(), "reconciled": proof})
+                reconciliation = {"at": time.time(), "reconciled": proof}
+                queue.test_ft_d01(test_request, reconciliation)
+                claimed = True
+                cycle.e["test_once"] = {"expected": test_request, **reconciliation}
                 record = queue.get(TASK_ID)
                 resumed = testing = True
-            except Exception:
+            except Exception as exc:
+                if claimed:
+                    cycle.fail_stop(exc, "validation_claim", "FT-D01 validation claim interrupted; no automatic retry")
+                    return cycle.stage
                 return "TEST_REFUSED"
         if resume_request is not None:
             try:
@@ -675,8 +697,12 @@ def run_cycle(api=None, *, resume_request=None, test_request=None):
             if "started" not in cycle.e:
                 cycle.save(started=time.time())
             if testing:
+                baseline = cycle.restore("baseline_dir", cycle.e["baseline"])
+                candidate = cycle.restore("candidate_dir", cycle.e["candidate"])
                 with runtime.ai_session():
                     cycle.test_and_review(baseline, candidate)
+                cycle.restore("baseline_dir", cycle.e["baseline"])
+                cycle.restore("candidate_dir", cycle.e["candidate"])
                 cycle.stop("FT-D01 candidate validated; awaiting FT-D01-PR"
                            if cycle.e.get("candidate_stage") == "approved"
                            else "FT-D01 validation failed; inspect test/review receipts")

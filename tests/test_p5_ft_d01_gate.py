@@ -69,6 +69,17 @@ class GateTests(unittest.TestCase):
         self.assertEqual(row['evidence']['generations'],2)
         self.assertEqual(self.api.calls,[])
 
+    def test_supplemental_failure_preserves_completed_acceptance(self):
+        from test_p5_ft_d01 import Worker
+        with patch.object(Worker,'run_tests',side_effect=[{'tests':4,'errors':0,'failures':0,'skipped':0},WorkerCommandFailed('private stdout')]):
+            self.assertEqual(run_cycle(self.api,test_request=self.expected),'BLOCKED_HUMAN')
+        e=self.queue.get('FT-D01')['evidence']
+        self.assertIn('acceptance',e['acceptance_checkpoint'])
+        self.assertEqual(e['acceptance_checkpoint']['test_tracker_evidence.py'],4)
+        self.assertEqual(e['failure']['operation'],'supplemental_tests')
+        self.assertNotIn('private stdout',json.dumps(e))
+        self.assertEqual(self.api.calls,[])
+
     def test_review_refusal_retains_private_structured_feedback_and_no_generation(self):
         from test_p5_ft_d01 import Worker
         with patch.object(Worker,'generate',return_value='{"approved":false,"reason":"synthetic UI correction needed"}'):
@@ -99,9 +110,43 @@ class GateTests(unittest.TestCase):
         self.assertEqual(self.queue.get('FT-D01')['evidence']['generations'],2)
         self.assertEqual(self.queue.get('FT-D01')['attempts'],self.before['attempts']+1)
 
+    def test_drift_after_claim_is_caught_before_tests(self):
+        original=DevelopmentQueue.test_ft_d01
+        def claim(queue,expected,reconciliation):
+            original(queue,expected,reconciliation)
+            path=self.root/'FT-D01'/self.before['evidence']['candidate_dir']/'receipt/bat_analyser/window.py'
+            path.write_text('# drift after claim')
+        with patch.object(DevelopmentQueue,'test_ft_d01',claim),patch('scripts.p5_ft_d01.accept') as accepted:
+            self.assertEqual(run_cycle(self.api,test_request=self.expected),'BLOCKED_HUMAN')
+            accepted.assert_not_called()
+        self.assertEqual(self.api.calls,[])
+
+    def test_queue_read_failure_after_claim_terminalizes(self):
+        original=DevelopmentQueue.get
+        calls=0
+        def get(queue,identity):
+            nonlocal calls
+            calls+=1
+            if calls==2:raise OSError('private failure')
+            return original(queue,identity)
+        with patch.object(DevelopmentQueue,'get',get):
+            self.assertEqual(run_cycle(self.api,test_request=self.expected),'BLOCKED_HUMAN')
+        e=self.queue.get('FT-D01')['evidence']
+        self.assertTrue(e['test_once'])
+        self.assertEqual(e['failure']['operation'],'validation_claim')
+        self.assertEqual(self.api.calls,[])
+
     def test_interrupted_test_claim_terminalizes_before_same_request_replay(self):
         self.queue.test_ft_d01(self.expected,{'at':1})
         self.assertEqual(run_cycle(self.api,test_request=self.expected),'BLOCKED_HUMAN')
+        self.assertEqual(self.api.calls,[])
+
+    def test_invalid_environment_requests_do_not_prevent_interrupted_claim_stop(self):
+        self.queue.test_ft_d01(self.expected,{'at':1})
+        for resume,test in [('{'+'x'*300,self.expected),(None,'x'*300),('{',None)]:
+            with self.subTest(resume=resume,test=test):
+                self.queue.update('FT-D01','RUNNING',evidence={'failure':None})
+                self.assertEqual(run_cycle(self.api,resume_request=resume,test_request=test),'BLOCKED_HUMAN')
         self.assertEqual(self.api.calls,[])
 
     def test_request_drift_remote_ambiguity_and_deadline_refuse(self):
