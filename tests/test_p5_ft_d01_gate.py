@@ -185,3 +185,16 @@ class GateTests(unittest.TestCase):
         snapshot={'own':2,'items':[dict(pid=1,parent=0,born=0,name='root',associated=False),dict(pid=2,parent=1,born=5,name='controller',associated=False)]}
         with patch.dict('os.environ',{'SystemRoot':str(self.root)}),patch('scripts.p5_ft_d01_api.subprocess.run',return_value=CompletedProcess([],0,json.dumps(snapshot),'')):
             self.assertEqual(api.reconcile_candidate(directory)['outcome'],'success')
+
+    def test_observation_failure_receipt_identifies_fixed_child_and_exit_code(self):
+        from scripts.p5_ft_d01_api import EvidenceWorker,ObservationCommandFailed
+        from subprocess import CompletedProcess
+        worker=object.__new__(EvidenceWorker)
+        worker.verified,worker.cli,worker.repo,worker.env=True,'codex',self.root,{}
+        with patch('scripts.p5_ft_d01_api.subprocess.run',return_value=CompletedProcess([],9,None,None)):
+            with self.assertRaises(ObservationCommandFailed) as caught:
+                worker.run_observation(['python','-I','-B','driver.py','native'])
+        cycle=Cycle(self.api,self.queue,self.root,self.before['evidence'])
+        cycle.failure(caught.exception,'acceptance')
+        failure=self.queue.get('FT-D01')['evidence']['failure']
+        self.assertEqual((failure['exit_code'],failure['observation']),(9,'native'))

@@ -117,9 +117,11 @@ class Cycle:
             receipt["output_cleanup_errno"] = numeric(cleanup_error.errno)
             receipt["output_cleanup_winerror"] = numeric(getattr(cleanup_error, "winerror", None))
             receipt["output_confined"] = True
-        from scripts.p5_ft_d01_api import ModelCommandFailed
+        from scripts.p5_ft_d01_api import ModelCommandFailed, ObservationCommandFailed
         if isinstance(exc, ModelCommandFailed):
             receipt["diagnostics"] = exc.diagnostics
+        if isinstance(exc, ObservationCommandFailed):
+            receipt["observation"] = exc.observation
         directory = directory or self.workdir()
         check_directory(directory, anchor=self.state)
         try:

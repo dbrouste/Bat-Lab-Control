@@ -587,8 +587,9 @@ class ModelCommandFailed(WorkerCommandFailed):
 
 
 class ObservationCommandFailed(WorkerCommandFailed):
-    def __init__(self, returncode):
+    def __init__(self, returncode, mode=None):
         self.returncode = returncode
+        self.observation = mode if mode in {"reference", "candidate", "native"} else "unknown"
         super().__init__("isolated observation process failed")
 
 
@@ -642,7 +643,7 @@ print('UPSTREAM_READ')
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             timeout=120)
         if result.returncode != 0:
-            raise ObservationCommandFailed(result.returncode)
+            raise ObservationCommandFailed(result.returncode, args[4] if len(args) > 4 else None)
 
     def generate(self, prompt, output, *, review=False, timeout=900):
         if not self.verified:
