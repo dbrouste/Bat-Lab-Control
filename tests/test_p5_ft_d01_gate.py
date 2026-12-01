@@ -20,6 +20,47 @@ class GateTests(unittest.TestCase):
     def correction_proof(self):
         return {'at':time.time(),'reconciled':self.api.reconcile_candidate(None)}
 
+    def test_correction_stalled_rehash_cannot_refresh_old_observations(self):
+        before,request=self.rejected_candidate();original=Cycle.restore;calls=[]
+        with patch('time.time',return_value=time.time()) as clock:
+            def delayed(cycle,*args):
+                result=original(cycle,*args);calls.append(args[0])
+                if len(calls)==3:clock.return_value+=121
+                return result
+            with patch.object(Cycle,'restore',delayed):
+                self.assertEqual(run_cycle(self.api,repair_request=request),'TEST_REFUSED')
+        self.assertEqual(self.queue.get('FT-D01'),before)
+        self.assertEqual(self.api.calls,[])
+
+    def test_correction_cas_refuses_equal_times_and_different_prior_reservation(self):
+        before,request=self.rejected_candidate();original=before['evidence']
+        same_time=json.loads(json.dumps(original['reference_retry']))
+        same_time['previous_test']['at']=original['test_once']['at']
+        other=json.loads(json.dumps(original['reference_retry']))
+        other['previous_test']['reconciled']['reservation']='e'*32
+        for retry in (same_time,other):
+            self.queue.update('FT-D01','BLOCKED_HUMAN',error=before['last_error'],evidence={**original,'reference_retry':retry})
+            current=self.queue.get('FT-D01')
+            with self.assertRaises(ValueError):
+                self.queue.repair_ft_d01(resume_fingerprint(current),self.correction_proof())
+            self.assertEqual(self.queue.get('FT-D01'),current)
+
+    def test_correction_uses_committed_claim_even_if_next_queue_read_fails(self):
+        from test_p5_ft_d01 import Worker
+        before,request=self.rejected_candidate();original=DevelopmentQueue.get;reads=[]
+        def only_initial_read(queue,*args):
+            reads.append(args)
+            if len(reads)>1:raise OSError('fictional read outage after claim')
+            return original(queue,*args)
+        with patch.object(DevelopmentQueue,'get',only_initial_read), \
+                patch.object(Worker,'generate',side_effect=RuntimeError('fictional generation error')):
+            self.assertEqual(run_cycle(self.api,repair_request=request),'BLOCKED_HUMAN')
+        e=self.queue.get('FT-D01')['evidence']
+        self.assertEqual(len(reads),1)
+        self.assertEqual(e['repair_once']['previous']['tests'],before['evidence']['tests'])
+        self.assertIsNone(e['tests']);self.assertIsNone(e['acceptance_checkpoint']);self.assertIsNone(e['review_outcome'])
+        self.assertEqual(e['failure']['operation'],'generation')
+
     def test_correction_cas_requires_fresh_closed_remote_absent_proof(self):
         before,request=self.rejected_candidate()
         proofs=[]

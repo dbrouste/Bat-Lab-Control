@@ -725,19 +725,22 @@ def run_cycle(api=None, *, resume_request=None, test_request=None, repair_reques
                 if api.base() != cycle.e["base"] or api.ref_target() != (None, None):
                     raise Refused("test source or remote state differs")
                 phase = "descendants"
+                observed_at = time.time()
                 proof = api.reconcile_candidate(state / TASK_ID / cycle.e["candidate_dir"])
                 phase = "rehash"
                 cycle.restore("baseline_dir", cycle.e["baseline"])
                 cycle.restore("candidate_dir", cycle.e["candidate"])
-                reconciliation = {"at": time.time(), "reconciled": proof}
+                reconciliation = {"at": observed_at, "reconciled": proof}
                 phase = "claim"
                 if repairing:
-                    queue.repair_ft_d01(test_request, reconciliation)
+                    record = queue.repair_ft_d01(test_request, reconciliation)
+                    claimed = True
+                    cycle.e = record["evidence"]
                 else:
                     queue.test_ft_d01(test_request, reconciliation)
-                claimed = True
-                cycle.e["test_once"] = {"expected": test_request, **reconciliation}
-                record = queue.get(TASK_ID)
+                    claimed = True
+                    cycle.e["test_once"] = {"expected": test_request, **reconciliation}
+                    record = queue.get(TASK_ID)
                 resumed = testing = True
             except (Exception, runtime.QuotaDeferred) as exc:
                 if claimed:

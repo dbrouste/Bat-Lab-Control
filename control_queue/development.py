@@ -67,7 +67,8 @@ def _ft_repair_history(e):
             or set(retry) != {"previous_test", "failure", "candidate_dir"}
             or not _ft_claim(retry["previous_test"]) or not _ft_claim(e.get("test_once"))
             or retry["previous_test"]["expected"] == e["test_once"]["expected"]
-            or retry["previous_test"]["at"] > e["test_once"]["at"]
+            or retry["previous_test"]["at"] >= e["test_once"]["at"]
+            or retry["previous_test"]["reconciled"] != e["test_once"]["reconciled"]
             or retry["candidate_dir"] != e.get("candidate_dir")
             or type(e.get("resume_once")) is not dict or e["resume_once"].get("candidate_only") is not True):
         return False
@@ -273,6 +274,7 @@ class DevelopmentQueue(Queue):
             db.execute("UPDATE development_tasks SET state='RUNNING',attempts=attempts+1,evidence=? WHERE id='FT-D01'",
                        (json.dumps(e, sort_keys=True),))
             self.event(db, "FT-D01", "REPAIR_ONCE", e["repair_once"], time.time())
+            return {**record, "state": "RUNNING", "attempts": record["attempts"] + 1, "evidence": e}
 
 
 @contextmanager
