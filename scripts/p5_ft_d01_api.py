@@ -598,6 +598,8 @@ class EvidenceWorker(SourceWorker):
 
     def configure(self, *, review=False):
         self.verified = False
+        self.read_only = None
+        self._configured_review = None
         super().configure(review=review)
         artifacts = self.directory / "observations"
         check_directory(self.directory, anchor=self.directory)
@@ -616,13 +618,18 @@ class EvidenceWorker(SourceWorker):
         grant = (json.dumps(str(upstream)) + ' = "read"\n'
                  + json.dumps(str(artifacts)) + ' = "write"\n')
         config.write_text(source.replace(boundary, grant + boundary), encoding="utf-8")
-        self.read_only = bool(review)
+        self._configured_review = bool(review)
 
     def probe(self, *, review=False):
+        self.verified = False
+        self.read_only = None
+        self._configured_review = None
         try:
             super().probe(review=review)
         finally:
             self.verified = False
+        if self._configured_review is not bool(review):
+            raise IsolationUnavailable("source probe profile mode differs")
         upstream = self.directory / "upstream"
         tracker = upstream / "bat_analysis" / "reassignment_tracking.py"
         artifacts = self.artifacts
@@ -657,9 +664,15 @@ print('UPSTREAM_READ')
         except WorkerCommandFailed:
             raise IsolationUnavailable("upstream read-only sandbox probe failed") from None
         finally:
-            denied_temp.unlink(missing_ok=True)
+            failed = sys.exc_info()[0] is not None
+            try:
+                denied_temp.unlink(missing_ok=True)
+            except BaseException:
+                if not failed:
+                    raise
         if result.strip() != "UPSTREAM_READ":
             raise IsolationUnavailable("upstream read-only sandbox probe failed")
+        self.read_only = bool(review)
         self.verified = True
 
     def artifact_args(self, args):

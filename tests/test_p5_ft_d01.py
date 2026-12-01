@@ -745,12 +745,49 @@ class WorkerLaunchTests(unittest.TestCase):
 
         def base_probe(*, review):
             worker.verified = True
+            worker._configured_review = bool(review)
 
         with patch("scripts.p4_source_worker.SourceWorker.probe", side_effect=base_probe), \
                 patch.object(worker, "command", side_effect=WorkerCommandFailed("writable upstream")):
             with self.assertRaises(IsolationUnavailable):
                 worker.probe()
         self.assertFalse(worker.verified)
+
+    def test_probe_mismatched_profile_never_verifies_read_only(self):
+        for mode in (False, True):
+            with self.subTest(mode=mode):
+                worker = object.__new__(EvidenceWorker)
+                worker.verified = True
+                worker.read_only = True
+                def base_probe(*, review):
+                    worker.verified = True
+                    worker._configured_review = not mode
+                with patch("scripts.p4_source_worker.SourceWorker.probe", side_effect=base_probe):
+                    with self.assertRaises(IsolationUnavailable):
+                        worker.probe(review=mode)
+                self.assertFalse(worker.verified)
+                self.assertIsNone(worker.read_only)
+
+    def test_probe_cleanup_preserves_failure_and_never_verifies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worker = object.__new__(EvidenceWorker)
+            worker.directory = Path(directory)
+            worker.temp = worker.directory / "source" / ".worker-temp"
+            worker.temp.mkdir(parents=True)
+            worker.artifacts = worker.directory / "observations"
+            worker.artifacts.mkdir()
+            def base_probe(*, review):
+                worker.verified = True
+                worker._configured_review = bool(review)
+            for failure in (WorkerCommandFailed("fictional probe"), None):
+                with self.subTest(failure=type(failure).__name__), \
+                        patch("scripts.p4_source_worker.SourceWorker.probe", side_effect=base_probe), \
+                        patch.object(worker, "command", side_effect=failure, return_value="UPSTREAM_READ"), \
+                        patch.object(Path, "unlink", side_effect=PermissionError("fictional cleanup")):
+                    with self.assertRaises(IsolationUnavailable if failure else PermissionError):
+                        worker.probe(review=True)
+                    self.assertFalse(worker.verified)
+                    self.assertIsNone(worker.read_only)
 
     def test_source_only_exec_uses_mxc_and_skips_git_check(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -780,6 +817,7 @@ class WorkerLaunchTests(unittest.TestCase):
                 self.assertNotIn(str(worker.directory), rules)
 
             worker.verified = True
+            worker.read_only = True  # Mock a completed read-only probe, not configure alone.
             with patch("scripts.p5_ft_d01_api.subprocess.run",
                        return_value=subprocess.CompletedProcess([], 0)) as run:
                 self.assertEqual(worker.generate("fixed prompt", output, review=True), "synthetic")

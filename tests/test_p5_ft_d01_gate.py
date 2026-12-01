@@ -293,7 +293,8 @@ class GateTests(unittest.TestCase):
         self.assertEqual(worker.env['TEMP'],str(worker.temp))
         self.assertEqual(worker.env['TMP'],str(worker.temp))
         self.assertFalse(worker.verified)
-        self.assertTrue(worker.read_only)
+        self.assertIsNone(worker.read_only)
+        self.assertIs(worker._configured_review, True)
 
     def test_observation_tests_and_review_reject_a_verified_write_profile(self):
         from scripts.p5_ft_d01_api import EvidenceWorker,IsolationUnavailable
