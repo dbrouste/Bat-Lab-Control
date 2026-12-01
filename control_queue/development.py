@@ -85,7 +85,7 @@ def _ft_repair_history(e):
             or type(e.get("started")) not in (float, int)
             or not 0 < e["started"] <= retry["previous_test"]["reconciled"]["finished"]
             or retry["candidate_dir"] != e.get("candidate_dir")
-            or type(e.get("resume_once")) is not dict or e["resume_once"].get("candidate_only") is not True):
+            or not _ft_resume(e.get("resume_once"), e.get("started"), e["test_once"])):
         return False
     failure = retry["failure"]
     if (type(failure) is not dict
@@ -108,6 +108,21 @@ def _ft_repair_history(e):
             and all(type(e.get(k)) is dict and bool(e[k])
                     and all(type(n) is str and _hex(h, 64) for n, h in e[k].items())
                     for k in ("baseline", "candidate")))
+
+
+def _ft_resume(value, started, test):
+    if (type(value) is not dict or set(value) != {"expected", "attempt", "source", "at", "candidate_only", "reconciled"}
+            or value["candidate_only"] is not True or not _hex(value["expected"],64)
+            or not _hex(value["attempt"],32) or not _hex(value["source"],64)
+            or type(started) not in (int,float) or type(value["at"]) not in (int,float)
+            or type(value["reconciled"]) is not dict):
+        return False
+    proof=value["reconciled"]
+    return (set(proof)=={"reservation","finished","outcome","descendants","remote"}
+            and _hex(proof["reservation"],32) and type(proof["finished"]) in (int,float)
+            and proof["outcome"]=="failure" and proof["descendants"]=="stopped" and proof["remote"]=="absent"
+            and 0 < started <= proof["finished"] < value["at"] <= test["reconciled"]["finished"]
+            and proof["reservation"] != test["reconciled"]["reservation"])
 
 
 class DevelopmentQueue(Queue):
@@ -264,6 +279,9 @@ class DevelopmentQueue(Queue):
                     or not 0 < len(review["reason"]) <= 2000 or not review["reason"].strip()
                     or not _ft_unpublished(e)):
                 raise ValueError("FT-D01 correction state changed or is ambiguous")
+            resumes = db.execute("SELECT detail FROM journal WHERE request_id='FT-D01' AND kind='RESUME_ONCE'").fetchall()
+            if len(resumes) != 1 or json.loads(resumes[0][0]) != e["resume_once"]:
+                raise ValueError("FT-D01 original recovery receipt differs from journal")
             # Rebuild the same trusted review snapshot inside the CAS transaction.
             # Lazy imports avoid a module cycle; this uses only bounded inventory,
             # pinned harness and diff assembly, never models or source execution.

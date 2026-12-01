@@ -17,6 +17,71 @@ from test_p5_ft_d01 import API
 
 
 class GateTests(unittest.TestCase):
+    def test_correction_requires_complete_journal_bound_recovery_identity(self):
+        before,request=self.rejected_candidate();original=before['evidence']
+        changed=dict(original['resume_once'],source='f'*64)
+        for recovery in ({'candidate_only':True},changed):
+            self.reset_fixture_evidence(original)
+            self.queue.update('FT-D01','BLOCKED_HUMAN',error=before['last_error'],evidence={'resume_once':recovery})
+            current=self.queue.get('FT-D01')
+            with self.assertRaises(ValueError):self.queue.repair_ft_d01(resume_fingerprint(current),self.correction_proof())
+            self.assertEqual(self.queue.get('FT-D01'),current)
+
+    def test_correction_late_generation_or_review_cannot_continue_or_approve(self):
+        from scripts.p5_ft_d01 import WAIT_LIMIT
+        from test_p5_ft_d01 import Worker
+        before,request=self.rejected_candidate();original=Worker.generate
+        with patch('time.time',return_value=time.time()) as clock:
+            def late_generation(worker,prompt,output,*,review=False):
+                result=original(worker,prompt,output,review=review)
+                if not review:
+                    path=worker.path/'bat_analyser/window.py';path.write_text(path.read_text()+'\n# fictional correction')
+                    clock.return_value=before['evidence']['started']+WAIT_LIMIT+1
+                return result
+            with patch.object(Worker,'generate',late_generation), \
+                    patch('scripts.p5_ft_d01.accept',side_effect=AssertionError('no acceptance after deadline')):
+                self.assertEqual(run_cycle(self.api,repair_request=request),'BLOCKED_HUMAN')
+        e=self.queue.get('FT-D01')['evidence']
+        self.assertEqual((e['generations'],e['reviews']),(3,1))
+        self.assertFalse(e.get('reviewed'))
+
+    def test_correction_late_review_cannot_approve(self):
+        from scripts.p5_ft_d01 import WAIT_LIMIT
+        from test_p5_ft_d01 import Worker
+        before,request=self.rejected_candidate();original=Worker.generate
+        with patch('time.time',return_value=time.time()) as clock:
+            def late_review(worker,prompt,output,*,review=False):
+                result=original(worker,prompt,output,review=review)
+                if not review:
+                    path=worker.path/'bat_analyser/window.py';path.write_text(path.read_text()+'\n# fictional correction')
+                else:clock.return_value=before['evidence']['started']+WAIT_LIMIT+1
+                return result
+            with patch.object(Worker,'generate',late_review):
+                self.assertEqual(run_cycle(self.api,repair_request=request),'BLOCKED_HUMAN')
+        e=self.queue.get('FT-D01')['evidence']
+        self.assertEqual((e['generations'],e['reviews']),(3,2))
+        self.assertNotEqual(e['candidate_stage'],'approved');self.assertFalse(e.get('reviewed'))
+
+    def test_correction_final_rehash_expiry_cannot_approve(self):
+        from scripts.p5_ft_d01 import WAIT_LIMIT
+        from test_p5_ft_d01 import Worker
+        before,request=self.rejected_candidate();generate=Worker.generate;restore=Cycle.restore
+        with patch('time.time',return_value=time.time()) as clock:
+            def corrected(worker,prompt,output,*,review=False):
+                result=generate(worker,prompt,output,review=review)
+                if not review:
+                    path=worker.path/'bat_analyser/window.py';path.write_text(path.read_text()+'\n# fictional correction')
+                return result
+            def delayed(cycle,*args):
+                result=restore(cycle,*args)
+                if cycle.e.get('candidate_stage')=='reviewed_pending':
+                    clock.return_value=before['evidence']['started']+WAIT_LIMIT+1
+                return result
+            with patch.object(Worker,'generate',corrected),patch.object(Cycle,'restore',delayed):
+                self.assertEqual(run_cycle(self.api,repair_request=request),'BLOCKED_HUMAN')
+        e=self.queue.get('FT-D01')['evidence']
+        self.assertNotEqual(e['candidate_stage'],'approved');self.assertFalse(e.get('reviewed'))
+
     def test_correction_started_cannot_postdate_closed_generation(self):
         before,request=self.rejected_candidate();original=before['evidence']
         closed=original['test_once']['reconciled']['finished']
@@ -391,9 +456,13 @@ class GateTests(unittest.TestCase):
         files = cycle.staged_files(source)
         saved = cycle.workdir()
         cycle.write_snapshot(saved/'receipt', files)
+        started=time.time()-10
+        recovery={'expected':'a'*64,'attempt':'c'*32,'source':'b'*64,'at':started+2,'candidate_only':True,
+                  'reconciled':{'reservation':'c'*32,'finished':started+1,'outcome':'failure','descendants':'stopped','remote':'absent'}}
         cycle.save('BLOCKED_HUMAN', reason='single recovery candidate registered; no further recovery cycles authorized',
-                   generations=2, started=time.time(), resume_once={'candidate_only':True},
+                   generations=2, started=started, resume_once=recovery,
                    candidate=hashes(files), candidate_dir=saved.name, candidate_stage='test')
+        with self.queue.transaction() as db:self.queue.event(db,'FT-D01','RESUME_ONCE',recovery,recovery['at'])
         self.before = self.queue.get('FT-D01')
         self.expected = resume_fingerprint(self.before)
         self.api.calls.clear()

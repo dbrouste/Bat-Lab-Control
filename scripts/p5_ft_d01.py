@@ -357,6 +357,7 @@ class Cycle:
                 worker.close()
 
     def test_and_review(self, baseline, files):
+        self.repair_deadline()
         if self.e["candidate_stage"] == "review":
             self.quota_preflight()
         self.preflight()
@@ -377,6 +378,7 @@ class Cycle:
                 self.save("TESTING")
                 worker.probe(review=True)
                 unchanged()
+                self.repair_deadline()
                 try:
                     results = {"acceptance": accept(worker, source, expected,
                                                     authorize=self.api.authorize)}
@@ -392,6 +394,7 @@ class Cycle:
                 suites = [("test_tracker_evidence.py", 4), ("test_tracker_evidence_ui.py", 3)]
                 for pattern, minimum in suites:
                     self.api.authorize()
+                    self.repair_deadline()
                     try:
                         result = worker.run_tests(pattern)
                     except WorkerCommandFailed as exc:
@@ -435,6 +438,7 @@ class Cycle:
                         self.save(review_outcome=decision)
                 except (ValueError, RecursionError):
                     pass
+            self.repair_deadline()
             if (not review_approved(review) or self.e.get("test_once")
                     and not review_approved(json.dumps(self.e.get("review_outcome")))):
                 self.save(candidate_stage="repair", repair_reason="review", reviewed=False)
@@ -817,11 +821,13 @@ def run_cycle(api=None, *, resume_request=None, test_request=None, repair_reques
                                 or cycle.e["candidate"] == previous["candidate"]):
                             raise Refused("single correction produced no complete changed candidate")
                         Cycle(api, queue, state, previous).restore("candidate_dir", previous["candidate"])
+                        cycle.repair_deadline()
                     cycle.test_and_review(baseline, candidate)
                 if repairing:
                     Cycle(api, queue, state, previous).restore("candidate_dir", previous["candidate"])
                 cycle.restore("baseline_dir", cycle.e["baseline"])
                 cycle.restore("candidate_dir", cycle.e["candidate"])
+                cycle.repair_deadline()
                 if cycle.e.get("candidate_stage") == "reviewed_pending":
                     pending = cycle.e["review_pending"]
                     cycle.save("BLOCKED_HUMAN", reason="FT-D01 candidate validated; awaiting FT-D01-PR",
