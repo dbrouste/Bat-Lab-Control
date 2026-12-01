@@ -257,6 +257,10 @@ class Cycle:
         return {**files, HARNESS: HARNESS_SOURCE,
                 REVIEW_FILE: ordered_diff(baseline, files, changed)}
 
+    def repair_deadline(self):
+        if self.e.get("repair_once") and not ft_d01_due({"evidence": self.e, "retry_at": 0}, time.time()):
+            raise Refused("FT-D01 bounded cycle deadline expired")
+
     def model(self, worker, directory, prompt, *, review=False):
         count = "reviews" if review else "generations"
         limit = MAX_REVIEWS if review else MAX_GENERATIONS
@@ -268,9 +272,11 @@ class Cycle:
         # Represent a failed read explicitly so this turn remains fail-closed.
         if snap is None:
             snap = Snapshot(time.time(), ())
+        self.repair_deadline()
         with runtime.admission("FT-D01:" + ("review" if review else "generation"),
                                quota=self.quota, snapshot=snap,
                                observation=not self.api.quota_active()):
+            self.repair_deadline()
             self.save(**{count: self.e.get(count, 0) + 1})
             # CLI final messages are private host output, never source/receipt
             # artifacts. MXC denies this home even to a writable model worker.
@@ -280,6 +286,7 @@ class Cycle:
             output = private / ("review.json" if review else "generation.txt")
             returned = False
             try:
+                self.repair_deadline()
                 result = worker.generate(prompt, output, review=review)
                 returned = True
                 output.unlink(missing_ok=True)
@@ -803,6 +810,7 @@ def run_cycle(api=None, *, resume_request=None, test_request=None, repair_reques
                 candidate = cycle.restore("candidate_dir", cycle.e["candidate"])
                 with runtime.ai_session():
                     if repairing:
+                        cycle.repair_deadline()
                         previous = cycle.e["repair_once"]["previous"]
                         candidate = cycle.generate(baseline, candidate)
                         if (cycle.e.get("candidate_stage") != "test"

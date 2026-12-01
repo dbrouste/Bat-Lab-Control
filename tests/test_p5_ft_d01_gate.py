@@ -17,6 +17,33 @@ from test_p5_ft_d01 import API
 
 
 class GateTests(unittest.TestCase):
+    def test_correction_started_cannot_postdate_closed_generation(self):
+        before,request=self.rejected_candidate();original=before['evidence']
+        closed=original['test_once']['reconciled']['finished']
+        for started in ((closed+original['reference_retry']['previous_test']['at'])/2,
+                        original['test_once']['at']+1):
+            self.reset_fixture_evidence(original)
+            self.queue.update('FT-D01','BLOCKED_HUMAN',error=before['last_error'],evidence={'started':started})
+            current=self.queue.get('FT-D01')
+            with self.assertRaises(ValueError):self.queue.repair_ft_d01(resume_fingerprint(current),self.correction_proof())
+            self.assertEqual(self.queue.get('FT-D01'),current)
+
+    def test_correction_expiry_during_worker_setup_admits_no_model(self):
+        from scripts.p5_ft_d01 import WAIT_LIMIT
+        from test_p5_ft_d01 import Worker
+        before,request=self.rejected_candidate();original=Worker.probe
+        with patch('time.time',return_value=time.time()) as clock:
+            def delayed(worker,*,review=False):
+                original(worker,review=review)
+                if not review:clock.return_value=before['evidence']['started']+WAIT_LIMIT+1
+            with patch.object(Worker,'probe',delayed):
+                self.assertEqual(run_cycle(self.api,repair_request=request),'BLOCKED_HUMAN')
+        e=self.queue.get('FT-D01')['evidence']
+        self.assertEqual((e['generations'],e['reviews']),(2,1))
+        self.assertEqual(self.api.calls,[])
+        self.assertEqual(e['started'],before['evidence']['started'])
+        self.assertEqual(self.api.manager.summary()['active'],0)
+
     def test_correction_full_quota_preflight_keeps_nonce_on_cadence_or_budget_refusal(self):
         from dataclasses import replace
         before,request=self.rejected_candidate();policy=self.api.manager.policy

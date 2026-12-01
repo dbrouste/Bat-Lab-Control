@@ -82,6 +82,8 @@ def _ft_repair_history(e):
             or retry["previous_test"]["expected"] == e["test_once"]["expected"]
             or retry["previous_test"]["at"] >= e["test_once"]["at"]
             or retry["previous_test"]["reconciled"] != e["test_once"]["reconciled"]
+            or type(e.get("started")) not in (float, int)
+            or not 0 < e["started"] <= retry["previous_test"]["reconciled"]["finished"]
             or retry["candidate_dir"] != e.get("candidate_dir")
             or type(e.get("resume_once")) is not dict or e["resume_once"].get("candidate_only") is not True):
         return False
