@@ -17,8 +17,42 @@ from test_p5_ft_d01 import API
 
 
 class GateTests(unittest.TestCase):
+    def reset_fixture_evidence(self, evidence):
+        # Test database only: isolate malformed subcases, including absent keys.
+        with self.queue.transaction() as db:
+            db.execute("UPDATE development_tasks SET evidence=? WHERE id='FT-D01'",
+                       (json.dumps(evidence),))
+
     def correction_proof(self):
         return {'at':time.time(),'reconciled':self.api.reconcile_candidate(None)}
+
+    def test_correction_stalled_remote_check_cannot_refresh_observations(self):
+        before,request=self.rejected_candidate();original=self.api.base
+        with patch('time.time',return_value=time.time()) as clock:
+            def delayed():
+                result=original();clock.return_value+=121;return result
+            with patch.object(self.api,'base',delayed):
+                self.assertEqual(run_cycle(self.api,repair_request=request),'TEST_REFUSED')
+        self.assertEqual(self.queue.get('FT-D01'),before)
+        self.assertEqual(self.api.calls,[])
+
+    def test_correction_cas_refuses_falsy_markers_and_publication_evidence(self):
+        before,request=self.rejected_candidate();original=before['evidence']
+        for change in ({'failure':False},{'failure':{}},{'failure':[]},{'repair_once':{}},
+                       {'repair_once':None},{'repair_once':[]},{'intended_head':'e'*40},
+                       {'merge':'e'*40},{'publications':{}},{'reviewed':0}):
+            self.reset_fixture_evidence(original)
+            self.queue.update('FT-D01','BLOCKED_HUMAN',error=before['last_error'],evidence={**original,**change})
+            current=self.queue.get('FT-D01')
+            with self.assertRaises(ValueError):self.queue.repair_ft_d01(resume_fingerprint(current),self.correction_proof())
+            self.assertEqual(self.queue.get('FT-D01'),current)
+
+    def test_correction_reconciliation_must_be_later_than_current_claim(self):
+        before,request=self.rejected_candidate()
+        with patch('time.time',return_value=before['evidence']['test_once']['at']+1):
+            proof=self.correction_proof();proof['at']=before['evidence']['test_once']['at']
+            with self.assertRaises(ValueError):self.queue.repair_ft_d01(request,proof)
+        self.assertEqual(self.queue.get('FT-D01'),before)
 
     def test_correction_stalled_rehash_cannot_refresh_old_observations(self):
         before,request=self.rejected_candidate();original=Cycle.restore;calls=[]
@@ -154,6 +188,7 @@ class GateTests(unittest.TestCase):
                        {'review_outcome':{'approved':True,'reason':'fictional'}},
                        {'reference_retry':None},{'intent':'unconfirmed publication'}):
             original=before['evidence']
+            self.reset_fixture_evidence(original)
             self.queue.update('FT-D01','BLOCKED_HUMAN',error=before['last_error'],
                               evidence={**original,**change})
             current=self.queue.get('FT-D01')

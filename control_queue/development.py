@@ -53,9 +53,18 @@ def _ft_claim(value):
 def _ft_fresh_reconciliation(e, expected, reconciliation, now):
     return (type(reconciliation) is dict and set(reconciliation) == {"at", "reconciled"}
             and _ft_claim({"expected": expected, **reconciliation})
-            and e["test_once"]["at"] <= reconciliation["at"] <= now
+            and e["test_once"]["at"] < reconciliation["at"] <= now
             and now - reconciliation["at"] <= 120
             and reconciliation["reconciled"] == e["test_once"]["reconciled"])
+
+
+def _ft_unpublished(e):
+    publications = e.get("publications")
+    return ("repair_once" not in e and e.get("failure") is None
+            and (e.get("reviewed") is None or e["reviewed"] is False)
+            and (publications is None or type(publications) is list and not publications)
+            and all(e.get(k) is None for k in ("intent", "pr", "head", "review_pending",
+                                               "reviewed_dir", "patch", "intended_head", "merge")))
 
 
 def _ft_repair_history(e):
@@ -73,11 +82,13 @@ def _ft_repair_history(e):
             or type(e.get("resume_once")) is not dict or e["resume_once"].get("candidate_only") is not True):
         return False
     failure = retry["failure"]
-    if (type(failure) is not dict or failure.get("exception") != "ObservationCommandFailed"
+    if (type(failure) is not dict
+            or set(failure) != {"directory", "exception", "exit_code", "generations", "observation", "operation", "stage", "version"}
+            or failure.get("exception") != "ObservationCommandFailed"
             or failure.get("operation") != "acceptance" or failure.get("observation") != "reference"
             or type(failure.get("exit_code")) is not int or failure["exit_code"] != 1
             or type(failure.get("generations")) is not int or failure["generations"] != 2
-            or failure.get("stage") != "TESTING" or failure.get("version") != 1
+            or failure.get("stage") != "TESTING" or type(failure.get("version")) is not int or failure["version"] != 1
             or not _hex(failure.get("directory"), 32)):
         return False
     for name, minimum in (("test_tracker_evidence.py", 4), ("test_tracker_evidence_ui.py", 3)):
@@ -245,8 +256,7 @@ class DevelopmentQueue(Queue):
                     or type(review) is not dict or set(review) != {"approved", "reason"}
                     or review["approved"] is not False or type(review["reason"]) is not str
                     or not 0 < len(review["reason"]) <= 2000 or not review["reason"].strip()
-                    or any(e.get(k) for k in ("repair_once", "failure", "intent", "pr", "head", "publications",
-                                            "reviewed", "review_pending", "reviewed_dir", "patch"))):
+                    or not _ft_unpublished(e)):
                 raise ValueError("FT-D01 correction state changed or is ambiguous")
             # Rebuild the same trusted review snapshot inside the CAS transaction.
             # Lazy imports avoid a module cycle; this uses only bounded inventory,

@@ -721,11 +721,11 @@ def run_cycle(api=None, *, resume_request=None, test_request=None, repair_reques
                         raise Refused("correction requires matching completed acceptance receipts")
                     phase = "quota"
                     cycle.quota_preflight()
+                observed_at = time.time()
                 phase = "remote"
                 if api.base() != cycle.e["base"] or api.ref_target() != (None, None):
                     raise Refused("test source or remote state differs")
                 phase = "descendants"
-                observed_at = time.time()
                 proof = api.reconcile_candidate(state / TASK_ID / cycle.e["candidate_dir"])
                 phase = "rehash"
                 cycle.restore("baseline_dir", cycle.e["baseline"])
