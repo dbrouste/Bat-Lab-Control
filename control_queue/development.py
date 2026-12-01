@@ -311,6 +311,43 @@ class DevelopmentQueue(Queue):
             return {**record, "state": "RUNNING", "attempts": record["attempts"] + 1, "evidence": e}
 
 
+    def approve_ft_d01_repair(self, expected):
+        """Publish validation only after taking the database write lock."""
+        from scripts.p5_ft_d01 import review_approved
+        from scripts.p5_ft_d01_scope import Refused
+        with self.transaction() as db:
+            row = db.execute("SELECT * FROM development_tasks WHERE id='FT-D01'").fetchone()
+            record = dict(row) if row else {}
+            e = json.loads(record.get("evidence", "{}"))
+            record["evidence"] = e
+            if (record.get("state") != "REVIEWING" or e != expected
+                    or not e.get("repair_once") or e.get("candidate_stage") != "reviewed_pending"
+                    or type(e.get("generations")) is not int or e["generations"] != 3
+                    or type(e.get("reviews")) is not int or e["reviews"] != 2
+                    or e.get("reviewed") is not False
+                    or e.get("failure") is not None
+                    or not review_approved(json.dumps(e.get("review_outcome")))):
+                raise Refused("FT-D01 final correction approval state differs")
+            claims = db.execute("SELECT detail FROM journal WHERE request_id='FT-D01' AND kind='REPAIR_ONCE'").fetchall()
+            if len(claims) != 1 or json.loads(claims[0][0]) != e["repair_once"]:
+                raise Refused("FT-D01 final correction claim differs from journal")
+            pending = e["review_pending"]
+            if not _hex(pending.get("directory"),32) or type(pending.get("patch")) is not dict:
+                raise Refused("FT-D01 final correction approval receipt differs")
+            e.update(candidate_stage="approved", reviewed=True, reviewed_dir=pending["directory"],
+                     patch=pending["patch"], review_pending=None)
+            payload = json.dumps(e, sort_keys=True)
+            if not ft_d01_due(record, time.time()):
+                raise Refused("FT-D01 bounded cycle deadline expired")
+            reason = "FT-D01 candidate validated; awaiting FT-D01-PR"
+            db.execute("UPDATE development_tasks SET state='BLOCKED_HUMAN',retry_at=0,last_error=?,evidence=? WHERE id='FT-D01'",
+                       (reason,payload))
+            self.event(db,"FT-D01","BLOCKED_HUMAN",{"error":reason},time.time())
+            if not ft_d01_due(record, time.time()):
+                raise Refused("FT-D01 bounded cycle deadline expired")
+            return e
+
+
 @contextmanager
 def cycle_lock(path):
     """Kernel-owned lock, automatically released on controller death."""

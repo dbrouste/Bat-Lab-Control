@@ -371,6 +371,10 @@ class Cycle:
             if hashes(self.staged_files(source)) != expected:
                 raise Refused("source digest changed during test or review")
 
+        def authorize_observation():
+            self.api.authorize()
+            self.repair_deadline()
+
         try:
             if (self.e["candidate_stage"] == "test"
                     or not receipt_matches(self.e.get("tests"), expected)):
@@ -381,7 +385,7 @@ class Cycle:
                 self.repair_deadline()
                 try:
                     results = {"acceptance": accept(worker, source, expected,
-                                                    authorize=self.api.authorize)}
+                                                    authorize=authorize_observation)}
                 except WorkerCommandFailed as exc:
                     unchanged()
                     if self.e.get("test_once"):
@@ -830,9 +834,13 @@ def run_cycle(api=None, *, resume_request=None, test_request=None, repair_reques
                 cycle.repair_deadline()
                 if cycle.e.get("candidate_stage") == "reviewed_pending":
                     pending = cycle.e["review_pending"]
-                    cycle.save("BLOCKED_HUMAN", reason="FT-D01 candidate validated; awaiting FT-D01-PR",
-                               candidate_stage="approved", reviewed=True, reviewed_dir=pending["directory"],
-                               patch=pending["patch"], review_pending=None)
+                    if repairing:
+                        cycle.e = queue.approve_ft_d01_repair(cycle.e)
+                        cycle.stage = "BLOCKED_HUMAN"
+                    else:
+                        cycle.save("BLOCKED_HUMAN", reason="FT-D01 candidate validated; awaiting FT-D01-PR",
+                                   candidate_stage="approved", reviewed=True, reviewed_dir=pending["directory"],
+                                   patch=pending["patch"], review_pending=None)
                 else:
                     cycle.stop("FT-D01 validation failed; inspect test/review receipts")
             else:

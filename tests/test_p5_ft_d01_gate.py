@@ -17,6 +17,51 @@ from test_p5_ft_d01 import API
 
 
 class GateTests(unittest.TestCase):
+    def test_correction_observation_authorization_expiry_prevents_child(self):
+        from scripts.p5_ft_d01 import WAIT_LIMIT
+        from test_p5_ft_d01 import Worker
+        before,request=self.rejected_candidate();generate=Worker.generate;observations=[]
+        with patch('time.time',return_value=time.time()) as clock:
+            def corrected(worker,prompt,output,*,review=False):
+                result=generate(worker,prompt,output,review=review)
+                if not review:
+                    path=worker.path/'bat_analyser/window.py';path.write_text(path.read_text()+'\n# fictional correction')
+                return result
+            def accept_after_delay(worker,source,snapshot,*,authorize):
+                def delayed():clock.return_value=before['evidence']['started']+WAIT_LIMIT+1
+                with patch.object(self.api,'authorize',delayed):authorize()
+                observations.append('must not launch')
+                raise AssertionError('authorization expired before child')
+            with patch.object(Worker,'generate',corrected),patch('scripts.p5_ft_d01.accept',accept_after_delay):
+                self.assertEqual(run_cycle(self.api,repair_request=request),'BLOCKED_HUMAN')
+        self.assertEqual(observations,[])
+        e=self.queue.get('FT-D01')['evidence'];self.assertFalse(e.get('reviewed'))
+        self.assertEqual((e['generations'],e['reviews']),(3,1))
+
+    def test_correction_approval_rechecks_deadline_after_sqlite_lock_wait(self):
+        from contextlib import contextmanager
+        from scripts.p5_ft_d01 import WAIT_LIMIT
+        from test_p5_ft_d01 import Worker
+        before,request=self.rejected_candidate();generate=Worker.generate;approve=DevelopmentQueue.approve_ft_d01_repair
+        with patch('time.time',return_value=time.time()) as clock:
+            def corrected(worker,prompt,output,*,review=False):
+                result=generate(worker,prompt,output,review=review)
+                if not review:
+                    path=worker.path/'bat_analyser/window.py';path.write_text(path.read_text()+'\n# fictional correction')
+                return result
+            def delayed(queue,expected):
+                transaction=queue.transaction
+                @contextmanager
+                def waited():
+                    with transaction() as db:
+                        clock.return_value=before['evidence']['started']+WAIT_LIMIT+1
+                        yield db
+                with patch.object(queue,'transaction',waited):return approve(queue,expected)
+            with patch.object(Worker,'generate',corrected),patch.object(DevelopmentQueue,'approve_ft_d01_repair',delayed):
+                self.assertEqual(run_cycle(self.api,repair_request=request),'BLOCKED_HUMAN')
+        e=self.queue.get('FT-D01')['evidence'];self.assertFalse(e.get('reviewed'))
+        self.assertNotEqual(e['candidate_stage'],'approved')
+
     def test_correction_requires_complete_journal_bound_recovery_identity(self):
         before,request=self.rejected_candidate();original=before['evidence']
         changed=dict(original['resume_once'],source='f'*64)
