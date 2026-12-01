@@ -90,15 +90,20 @@ def reject_constant(value):
 
 
 def observe(worker, source, mode):
-    temp = check_directory(source / ".worker-temp", anchor=source)
+    root = getattr(worker, "artifacts", source / ".worker-temp")
+    if root not in {source / ".worker-temp", source.parent / "observations"}:
+        raise WorkerCommandFailed("invalid private observation root")
+    anchor = source.parent
+    temp = check_directory(root, anchor=anchor)
     directory = Path(tempfile.mkdtemp(prefix="observe-", dir=temp))
     output = directory / "observation.json"
     uncertain = False
+    failed = False
     try:
         # This returns only after the MXC command exits successfully at OS level.
         worker.run_observation([sys.executable, "-I", "-B", source / HARNESS,
                                 mode, source, source.parent / "upstream", output])
-        check_directory(directory, anchor=source)
+        check_directory(directory, anchor=anchor)
         info = checked_stat(output)
         if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_ARTIFACT:
             raise ValueError("invalid artifact size or type")
@@ -110,17 +115,26 @@ def observe(worker, source, mode):
                           parse_float=finite_float, parse_constant=reject_constant)
     except (subprocess.TimeoutExpired, KeyboardInterrupt, SystemExit):
         uncertain = True
+        failed = True
         raise
     except (OSError, ValueError, RecursionError) as exc:
+        failed = True
         raise WorkerCommandFailed("missing or invalid FT-D01 " + mode + " artifact") from exc
+    except BaseException:
+        failed = True
+        raise
     finally:
         if not uncertain:
-            check_directory(temp, anchor=source)
-            # rmtree on Windows removes directory junctions without following them.
-            if directory.is_symlink():
-                directory.unlink()
-            else:
-                shutil.rmtree(directory, ignore_errors=False)
+            try:
+                check_directory(temp, anchor=anchor)
+                # rmtree on Windows removes junctions without following them.
+                if directory.is_symlink():
+                    directory.unlink()
+                else:
+                    shutil.rmtree(directory, ignore_errors=False)
+            except Exception:
+                if not failed:
+                    raise
 
 
 def validate_reference(rows):

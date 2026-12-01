@@ -162,6 +162,37 @@ even if receipt storage fails. Remove the consumed repository variable after
 observing the result. A correction or publication requires a separate explicit
 transition and reconciliation; this test gate grants neither.
 
+### Isolated observation outputs — owner-approved scope
+
+The reference computation completed but writing its synthetic JSON output under
+the denied temporary directory raised PermissionError. Removing the `:tmpdir`
+denial was rejected by automatic approval review and was not executed.
+
+The proposed alternative retains `:root`, `:tmpdir`, `:slash_tmp`, credential
+denials and disabled network, and leaves the shared P4 SourceWorker unchanged.
+Only the P5 EvidenceWorker grants write access to its fresh private sibling
+`<worker>/observations`, containing synthetic artifacts and fixtures. Source
+and pinned upstream remain read-only during acceptance/review. TEMP/TMP and all
+environment aliases remain unchanged. A trusted Python bootstrap sets only
+`tempfile.tempdir` to the explicitly granted enclave for Python fixture code,
+preserving arguments; it does not rebind the sandbox's denied temporary path.
+
+Before use, the mandatory probes must prove artifact write/read success,
+continued denial of the old temporary canary, source writes, upstream writes,
+credential reads and the existing outside canary. Failure revokes verification;
+there is no fallback to a broader sandbox. Parent artifact reads remain bounded
+and confined to per-observation children, with normal exit/uncertain-worker
+cleanup rules. The owner explicitly approved this one private write enclave on 1 December
+2026. A native diagnostic passed all canaries and completed the reference
+computation and artifact output; task state and source counters stayed unchanged.
+Deployment still requires independent review and protected CI.
+
+After the infrastructure fix is proven, one explicit CAS may retry only the
+first reference-child exit-1 failure, before any candidate tests/review. It
+archives the prior claim and failure receipt, preserves the same candidate and
+all generation/review counters, and appends TEST_REFERENCE_RETRY. A second such
+retry is refused. This grants no generation, repair loop or publication.
+
 Local `failure.json` receipts contain only the fixed operation/stage, exception
 type, generation count, numeric exit/OS error codes and recognized diagnostic
 categories. The queue stores their directory and the same bounded metadata.

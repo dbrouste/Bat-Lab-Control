@@ -144,6 +144,7 @@ class ProcessTests(unittest.TestCase):
         self.capture.write_text(CAPTURE, encoding="utf-8")
         self.worker = EvidenceWorker.__new__(EvidenceWorker)
         self.worker.verified = True
+        self.worker.read_only = True
         self.worker.repo = self.source
         self.worker.env = None
         self.worker.cli = "fictional-mxc"

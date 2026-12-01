@@ -246,6 +246,7 @@ class ResumeTests(unittest.TestCase):
     def test_evidence_worker_retains_existing_signature_and_discards_raw_streams(self):
         worker = object.__new__(EvidenceWorker)
         worker.verified, worker.cli, worker.repo, worker.env = True, 'codex', self.root, {}
+        worker.read_only = True
         result = subprocess.CompletedProcess([], 23, 'PRIVATE OUTPUT', 'unexpected argument SECRET')
         with patch('scripts.p5_ft_d01_api.subprocess.run', return_value=result):
             with self.assertRaises(ModelCommandFailed) as caught:

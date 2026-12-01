@@ -594,27 +594,60 @@ class ObservationCommandFailed(WorkerCommandFailed):
 
 
 class EvidenceWorker(SourceWorker):
-    """Use the original MXC worker with one additional read grant."""
+    """Pinned upstream reads and one private observation-output enclave."""
 
     def configure(self, *, review=False):
+        self.verified = False
+        self.read_only = None
+        self._configured_review = None
         super().configure(review=review)
+        artifacts = self.directory / "observations"
+        check_directory(self.directory, anchor=self.directory)
+        artifacts.mkdir(exist_ok=True)
+        check_directory(artifacts, anchor=self.directory)
+        if any(not self.env.get(key) or Path(self.env[key]).resolve() != self.temp.resolve()
+               for key in ("TEMP", "TMP")):
+            raise IsolationUnavailable("private TEMP binding differs")
+        self.artifacts = artifacts
         config = self.home / "config.toml"
         source = config.read_text(encoding="utf-8")
         boundary = "[permissions.p4-source.network]"
         if source.count(boundary) != 1:
             raise IsolationUnavailable("source sandbox profile layout differs")
         upstream = self.directory / "upstream"
-        grant = json.dumps(str(upstream)) + ' = "read"\n'
+        grant = (json.dumps(str(upstream)) + ' = "read"\n'
+                 + json.dumps(str(artifacts)) + ' = "write"\n')
         config.write_text(source.replace(boundary, grant + boundary), encoding="utf-8")
+        self._configured_review = bool(review)
 
     def probe(self, *, review=False):
-        super().probe(review=review)
         self.verified = False
+        self.read_only = None
+        self._configured_review = None
+        try:
+            super().probe(review=review)
+        finally:
+            self.verified = False
+        if self._configured_review is not bool(review):
+            raise IsolationUnavailable("source probe profile mode differs")
         upstream = self.directory / "upstream"
         tracker = upstream / "bat_analysis" / "reassignment_tracking.py"
+        artifacts = self.artifacts
+        denied_temp = self.temp / "synthetic-denied-temp.txt"
+        denied_temp.write_text("fictional-private-temp", encoding="utf-8")
         program = """import pathlib, sys
-root, tracker = map(pathlib.Path, sys.argv[1:])
+root, tracker, artifacts, denied_temp = map(pathlib.Path, sys.argv[1:])
 assert tracker.read_bytes()
+canary = artifacts/'synthetic-artifact.txt'
+canary.write_text('fictional-artifact')
+assert canary.read_text() == 'fictional-artifact'
+canary.unlink()
+try:
+    denied_temp.read_bytes()
+except PermissionError:
+    pass
+else:
+    raise SystemExit(32)
 for path, mode in ((tracker, 'r+b'), (root/'synthetic-write-canary', 'xb'),
                    (tracker.parent/'synthetic-write-canary', 'xb')):
     try:
@@ -625,29 +658,71 @@ for path, mode in ((tracker, 'r+b'), (root/'synthetic-write-canary', 'xb'),
     raise SystemExit(31)
 print('UPSTREAM_READ')
 """
+        succeeded = False
         try:
-            result = self.command([sys.executable, "-I", "-B", "-c", program, upstream, tracker],
-                                  timeout=60)
+            result = self.command([sys.executable, "-I", "-B", "-c", program, upstream, tracker,
+                                   artifacts, denied_temp], timeout=60)
+            if result.strip() != "UPSTREAM_READ":
+                raise IsolationUnavailable("upstream read-only sandbox probe failed")
+            succeeded = True
         except WorkerCommandFailed:
             raise IsolationUnavailable("upstream read-only sandbox probe failed") from None
-        if result.strip() != "UPSTREAM_READ":
-            raise IsolationUnavailable("upstream read-only sandbox probe failed")
+        finally:
+            try:
+                denied_temp.unlink(missing_ok=True)
+            except BaseException:
+                if succeeded:
+                    raise
+        self.read_only = bool(review)
         self.verified = True
 
+    def artifact_args(self, args):
+        """Route Python fixtures to the explicit enclave, without rebinding TEMP."""
+        if (not hasattr(self, "artifacts") or len(args) < 4
+                or Path(args[0]).resolve() != Path(sys.executable).resolve()
+                or list(args[1:3]) != ["-I", "-B"]):
+            return args
+        is_code = args[3] == "-c"
+        if is_code and len(args) < 5:
+            raise IsolationUnavailable("missing trusted Python program")
+        program = args[4] if is_code else args[3]
+        tail = args[5:] if is_code else args[4:]
+        bootstrap = """import sys,runpy,tempfile
+tempfile.tempdir=sys.argv[1]
+mode,program=sys.argv[2:4]
+sys.argv=[('-c' if mode=='code' else program),*sys.argv[4:]]
+if mode=='code':
+    exec(compile(program,'<trusted-wrapper>','exec'))
+else:
+    runpy.run_path(program,run_name='__main__')
+"""
+        return [*args[:3], "-c", bootstrap, str(self.artifacts),
+                "code" if is_code else "script", str(program), *tail]
+
+    def command(self, args, *, timeout=120):
+        return super().command(self.artifact_args(args), timeout=timeout)
+
     def run_observation(self, args):
-        if not self.verified:
-            raise IsolationUnavailable("source sandbox has not passed its probe")
+        if not self.verified or getattr(self, "read_only", None) is not True:
+            raise IsolationUnavailable("verified read-only source sandbox required")
         result = subprocess.run(
             [self.cli, "sandbox", "-P", "p4-source", "-C", str(self.repo),
-             "--", *map(str, args)], cwd=self.repo, env=self.env,
+             "--", *map(str, self.artifact_args(args))], cwd=self.repo, env=self.env,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             timeout=120)
         if result.returncode != 0:
             raise ObservationCommandFailed(result.returncode, args[4] if len(args) > 4 else None)
 
+    def run_tests(self, pattern):
+        if not self.verified or getattr(self, "read_only", None) is not True:
+            raise IsolationUnavailable("verified read-only source sandbox required")
+        return super().run_tests(pattern)
+
     def generate(self, prompt, output, *, review=False, timeout=900):
         if not self.verified:
             raise IsolationUnavailable("source sandbox has not passed its probes")
+        if getattr(self, "read_only", None) is not bool(review):
+            raise IsolationUnavailable("verified source profile mode differs")
         if len(prompt) > 12000:
             raise ValueError("prompt exceeds bound")
         # Fresh source exports deliberately contain no Git metadata.
