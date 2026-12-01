@@ -721,6 +721,12 @@ def run_cycle(api=None, *, resume_request=None, test_request=None, repair_reques
                         raise Refused("correction requires matching completed acceptance receipts")
                     phase = "quota"
                     cycle.quota_preflight()
+                    # Reuse every admission rule without reserving a session:
+                    # cadence, pacing, project budget, priority and freshness.
+                    decision = cycle.quota.acquire("bat_lab", "FT-D01:repair-preflight",
+                                                   api.snapshot(), necessary=True, observation=True)
+                    if decision.reason != "observation: would admit":
+                        raise runtime.QuotaDeferred(decision)
                 observed_at = time.time()
                 phase = "remote"
                 if api.base() != cycle.e["base"] or api.ref_target() != (None, None):
@@ -730,7 +736,7 @@ def run_cycle(api=None, *, resume_request=None, test_request=None, repair_reques
                 phase = "rehash"
                 cycle.restore("baseline_dir", cycle.e["baseline"])
                 cycle.restore("candidate_dir", cycle.e["candidate"])
-                reconciliation = {"at": observed_at, "reconciled": proof}
+                reconciliation = {"at": observed_at if repairing else time.time(), "reconciled": proof}
                 phase = "claim"
                 if repairing:
                     record = queue.repair_ft_d01(test_request, reconciliation)

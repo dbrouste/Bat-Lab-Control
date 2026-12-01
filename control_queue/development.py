@@ -60,8 +60,12 @@ def _ft_fresh_reconciliation(e, expected, reconciliation, now):
 
 def _ft_unpublished(e):
     publications = e.get("publications")
-    return ("repair_once" not in e and e.get("failure") is None
-            and (e.get("reviewed") is None or e["reviewed"] is False)
+    allowed = {"acceptance_checkpoint", "base", "baseline", "baseline_dir", "branch", "candidate",
+               "candidate_dir", "candidate_stage", "failure", "generations", "owner_updated_permissions_at",
+               "reference_retry", "repair_reason", "resume_once", "review_outcome", "reviewed", "reviews",
+               "started", "startup_failure_reconciled", "test_once", "tests", "upstream", "publications"}
+    return (set(e) <= allowed and "repair_once" not in e and e.get("failure") is None
+            and e.get("reviewed") is False
             and (publications is None or type(publications) is list and not publications)
             and all(e.get(k) is None for k in ("intent", "pr", "head", "review_pending",
                                                "reviewed_dir", "patch", "intended_head", "merge")))

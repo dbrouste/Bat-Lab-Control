@@ -17,6 +17,29 @@ from test_p5_ft_d01 import API
 
 
 class GateTests(unittest.TestCase):
+    def test_correction_full_quota_preflight_keeps_nonce_on_cadence_or_budget_refusal(self):
+        from dataclasses import replace
+        before,request=self.rejected_candidate();policy=self.api.manager.policy
+        with patch('time.time',return_value=before['evidence']['test_once']['at']+100):
+            self.assertEqual(run_cycle(self.api,repair_request=request),'TEST_REFUSED')
+        self.assertEqual(self.queue.get('FT-D01'),before)
+        self.api.manager.policy=replace(policy,projects={k:replace(v,max_sessions_24h=1)
+                                                        for k,v in policy.projects.items()})
+        self.assertEqual(run_cycle(self.api,repair_request=request),'TEST_REFUSED')
+        self.assertEqual(self.queue.get('FT-D01'),before)
+        self.assertEqual(self.api.calls,[])
+        self.assertEqual(self.api.manager.summary()['active'],0)
+
+    def test_correction_cas_requires_explicit_rejection_and_no_unknown_publication_fields(self):
+        before,request=self.rejected_candidate();original=before['evidence']
+        for change in ({'reviewed':None},{'previous_head':'e'*40},{'dispatch_at':1},
+                       {'ci_runs':[]},{'new_ambiguous_field':False}):
+            self.reset_fixture_evidence(original)
+            self.queue.update('FT-D01','BLOCKED_HUMAN',error=before['last_error'],evidence={**original,**change})
+            current=self.queue.get('FT-D01')
+            with self.assertRaises(ValueError):self.queue.repair_ft_d01(resume_fingerprint(current),self.correction_proof())
+            self.assertEqual(self.queue.get('FT-D01'),current)
+
     def reset_fixture_evidence(self, evidence):
         # Test database only: isolate malformed subcases, including absent keys.
         with self.queue.transaction() as db:
