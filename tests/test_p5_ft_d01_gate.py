@@ -184,6 +184,45 @@ class GateTests(unittest.TestCase):
         self.assertFalse(e.get('reviewed'))
         self.assertIsNone(e.get('review_outcome'))
 
+    def test_correction_cas_binds_receipt_to_rebuilt_source_snapshot(self):
+        before,request=self.rejected_candidate()
+        tests=json.loads(json.dumps(before['evidence']['tests']))
+        tests['acceptance']['snapshot']='f'*64
+        self.queue.update('FT-D01','BLOCKED_HUMAN',error=before['last_error'],
+                          evidence={'tests':tests,'acceptance_checkpoint':tests})
+        current=self.queue.get('FT-D01')
+        with self.assertRaises(ValueError):
+            self.queue.repair_ft_d01(resume_fingerprint(current),{'at':time.time(),'reconciled':{'descendants':'stopped','outcome':'success'}})
+        self.assertEqual(self.queue.get('FT-D01'),current)
+
+    def test_correction_cas_refuses_replayed_claim_and_float_checkpoint(self):
+        before,request=self.rejected_candidate()
+        original=before['evidence']
+        retry=json.loads(json.dumps(original['reference_retry']))
+        retry['previous_test']=original['test_once']
+        checkpoint=json.loads(json.dumps(original['tests']))
+        checkpoint['test_tracker_evidence.py']=float(checkpoint['test_tracker_evidence.py'])
+        for change in ({'reference_retry':retry},{'acceptance_checkpoint':checkpoint}):
+            self.queue.update('FT-D01','BLOCKED_HUMAN',error=before['last_error'],evidence={**original,**change})
+            current=self.queue.get('FT-D01')
+            with self.assertRaises(ValueError):
+                self.queue.repair_ft_d01(resume_fingerprint(current),{'at':time.time(),'reconciled':{'descendants':'stopped','outcome':'success'}})
+            self.assertEqual(self.queue.get('FT-D01'),current)
+
+    def test_correction_future_or_nonfinite_times_never_consume_claim(self):
+        before,request=self.rejected_candidate()
+        for started,retry in ((time.time()+1,0),(float('inf'),0),(float('nan'),0),
+                              (before['evidence']['started'],time.time()+1),
+                              (before['evidence']['started'],float('inf'))):
+            self.queue.update('FT-D01','BLOCKED_HUMAN',error=before['last_error'],
+                              retry_at=retry,evidence={**before['evidence'],'started':started})
+            current=self.queue.get('FT-D01');fingerprint=resume_fingerprint(current)
+            self.assertEqual(run_cycle(self.api,repair_request=fingerprint),'TEST_REFUSED')
+            self.assertEqual(resume_fingerprint(self.queue.get('FT-D01')),fingerprint)
+            with self.assertRaises(ValueError):
+                self.queue.repair_ft_d01(fingerprint,{'at':time.time(),'reconciled':{'descendants':'stopped','outcome':'success'}})
+        self.assertEqual(self.api.calls,[])
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

@@ -7,7 +7,6 @@ from contextlib import contextmanager
 import json
 import hashlib
 import os
-import math
 import re
 from pathlib import Path
 import time
@@ -18,6 +17,15 @@ from .schema import digest
 STATES = frozenset(("PENDING", "READY", "RUNNING", "TESTING", "REPAIRING",
                     "REVIEWING", "WAITING_FOR_QUOTA", "WAITING_FOR_RUNNER",
                     "BLOCKED_HUMAN", "COMPLETED", "FAILED"))
+FT_D01_WAIT_LIMIT = 7 * 86400
+
+
+def ft_d01_due(record, now):
+    started = record.get("evidence", {}).get("started")
+    retry = record.get("retry_at")
+    return (type(started) in (float, int) and 0 < started <= now
+            and now - started <= FT_D01_WAIT_LIMIT
+            and type(retry) in (float, int) and 0 <= retry <= now)
 
 
 def resume_fingerprint(record):
@@ -31,7 +39,7 @@ def _hex(value, size):
 def _ft_claim(value):
     return (type(value) is dict and set(value) == {"expected", "at", "reconciled"}
             and _hex(value["expected"], 64)
-            and type(value["at"]) in (float, int) and math.isfinite(value["at"]) and value["at"] > 0
+            and type(value["at"]) in (float, int) and 0 < value["at"] <= time.time()
             and type(value["reconciled"]) is dict
             and value["reconciled"].get("descendants") == "stopped"
             and value["reconciled"].get("outcome") == "success")
@@ -40,9 +48,13 @@ def _ft_claim(value):
 def _ft_repair_history(e):
     tests, retry = e.get("tests"), e.get("reference_retry")
     if (type(tests) is not dict or set(tests) != {"acceptance", "test_tracker_evidence.py", "test_tracker_evidence_ui.py"}
-            or tests != e.get("acceptance_checkpoint") or type(retry) is not dict
+            or type(e.get("acceptance_checkpoint")) is not dict
+            or json.dumps(tests, sort_keys=True) != json.dumps(e["acceptance_checkpoint"], sort_keys=True)
+            or type(retry) is not dict
             or set(retry) != {"previous_test", "failure", "candidate_dir"}
             or not _ft_claim(retry["previous_test"]) or not _ft_claim(e.get("test_once"))
+            or retry["previous_test"]["expected"] == e["test_once"]["expected"]
+            or retry["previous_test"]["at"] > e["test_once"]["at"]
             or retry["candidate_dir"] != e.get("candidate_dir")
             or type(e.get("resume_once")) is not dict or e["resume_once"].get("candidate_only") is not True):
         return False
@@ -211,6 +223,7 @@ class DevelopmentQueue(Queue):
             if (resume_fingerprint(record) != expected or record.get("state") != "BLOCKED_HUMAN"
                     or record.get("last_error") != "FT-D01 validation failed; inspect test/review receipts"
                     or e.get("candidate_stage") != "repair" or e.get("repair_reason") != "review"
+                    or not ft_d01_due(record, time.time())
                     or type(e.get("generations")) is not int or e["generations"] != 2
                     or type(e.get("reviews")) is not int or e["reviews"] != 1
                     or not _ft_repair_history(e)
@@ -222,6 +235,19 @@ class DevelopmentQueue(Queue):
                     or any(e.get(k) for k in ("repair_once", "failure", "intent", "pr", "head", "publications",
                                             "reviewed", "review_pending", "reviewed_dir", "patch"))):
                 raise ValueError("FT-D01 correction state changed or is ambiguous")
+            # Rebuild the same trusted review snapshot inside the CAS transaction.
+            # Lazy imports avoid a module cycle; this uses only bounded inventory,
+            # pinned harness and diff assembly, never models or source execution.
+            from scripts.p5_ft_d01 import Cycle
+            from scripts.p5_ft_d01_scope import hashes, patch_paths
+            from scripts.p5_ft_d01_acceptance import receipt_matches
+            cycle = Cycle(None, self, Path(self.database).parent, e)
+            baseline = cycle.restore("baseline_dir", e["baseline"])
+            candidate = cycle.restore("candidate_dir", e["candidate"])
+            snapshot = hashes(cycle.review_snapshot(baseline, candidate,
+                                                    patch_paths(hashes(baseline), hashes(candidate))))
+            if not receipt_matches(e["tests"], snapshot):
+                raise ValueError("FT-D01 correction source receipt differs")
             if db.execute("SELECT 1 FROM development_tasks WHERE state IN ('RUNNING','TESTING','REPAIRING','REVIEWING')").fetchone():
                 raise ValueError("shared development worker busy")
             previous = {k: e.get(k) for k in ("candidate", "candidate_dir", "tests", "acceptance_checkpoint",

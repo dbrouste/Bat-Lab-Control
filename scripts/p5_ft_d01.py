@@ -9,7 +9,7 @@ import uuid
 
 from ai_quota import runtime
 from ai_quota.engine import Decision, Snapshot, decide
-from control_queue.development import DevelopmentQueue, cycle_lock, resume_fingerprint
+from control_queue.development import DevelopmentQueue, cycle_lock, resume_fingerprint, ft_d01_due, FT_D01_WAIT_LIMIT
 from control_queue.schema import strict_json
 from scripts.p4_source_worker import IsolationUnavailable, WorkerCommandFailed
 from scripts.p5_ft_d01_acceptance import CASE_CONTRACT, HARNESS_SOURCE, accept, receipt_matches
@@ -25,7 +25,7 @@ TERMINAL = {"FAILED", "BLOCKED_HUMAN", "COMPLETED"}
 MAX_GENERATIONS = 3
 MAX_REVIEWS = 3
 WAIT = 600
-WAIT_LIMIT = 7 * 86400
+WAIT_LIMIT = FT_D01_WAIT_LIMIT
 CI_LIMIT = 24 * 3600
 REVIEW_FILE = "ft-d01-review.patch"
 
@@ -701,7 +701,7 @@ def run_cycle(api=None, *, resume_request=None, test_request=None, repair_reques
                 phase = "runner"
                 api.runner()
                 phase = "deadline"
-                if time.time() - cycle.e.get("started", 0) > WAIT_LIMIT:
+                if not ft_d01_due(record, time.time()):
                     raise Refused("FT-D01 bounded cycle deadline expired")
                 phase = "quota"
                 if not api.quota_active() or api.quota().summary()["active"]:
