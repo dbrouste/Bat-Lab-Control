@@ -314,6 +314,10 @@ class Cycle:
                 "ci": "Correct the failing fixed CI workflow regressions in the previous candidate.",
                 "incomplete": "Complete the required source and executable regression tests.",
             }.get(action, "Implement the fixed task.")
+            if self.e.get("repair_once"):
+                feedback = self.e["repair_once"]["previous"]["review_outcome"]["reason"]
+                repair += ("\nAddress this bounded review feedback within the fixed scope only; "
+                           "add executable synthetic regressions for both defects: " + json.dumps(feedback))
             self.save("REPAIRING" if generation else "RUNNING")
             output = self.model(worker, directory, SPEC + "\n" + CASE_CONTRACT + "\n" + repair)
             files = self.staged_files(source)
@@ -624,7 +628,7 @@ class Cycle:
         self.publish(baseline, candidate)
 
 
-def run_cycle(api=None, *, resume_request=None, test_request=None):
+def run_cycle(api=None, *, resume_request=None, test_request=None, repair_request=None):
     """Run exactly one fixed FT-D01 cycle using the shared development lock."""
     api = LiveAPI() if api is None else api
     trusted_state = api.state()
@@ -648,6 +652,7 @@ def run_cycle(api=None, *, resume_request=None, test_request=None):
         record = queue.get(TASK_ID)
         resumed = False
         testing = False
+        repairing = False
         if record["state"] in IN_FLIGHT:
             cycle = Cycle(api, queue, state, record["evidence"])
             if not record["evidence"].get("resume_once"):
@@ -659,6 +664,12 @@ def run_cycle(api=None, *, resume_request=None, test_request=None):
                             else "interrupted single recovery; reconcile descendants and quota; no automatic retry")
             return cycle.stage
         # Decode operator configuration only after interrupted claims are stopped.
+        if repair_request is not None:
+            if (resume_request is not None or test_request is not None
+                    or type(repair_request) is not str or len(repair_request) > 64):
+                return "REQUEST_REFUSED"
+            test_request = repair_request
+            repairing = True
         if (test_request is not None and (type(test_request) is not str or len(test_request) > 64)
                 or resume_request is not None and test_request is not None):
             return "REQUEST_REFUSED"
@@ -696,6 +707,13 @@ def run_cycle(api=None, *, resume_request=None, test_request=None):
                 candidate = cycle.restore("candidate_dir", cycle.e["candidate"])
                 phase = "scope"
                 patch_paths(hashes(baseline), hashes(candidate))
+                if repairing:
+                    expected = hashes(cycle.review_snapshot(baseline, candidate,
+                                                           patch_paths(hashes(baseline), hashes(candidate))))
+                    if (not receipt_matches(cycle.e.get("tests"), expected)
+                            or cycle.e.get("acceptance_checkpoint") != cycle.e.get("tests")):
+                        raise Refused("correction requires matching completed acceptance receipts")
+                    cycle.quota_preflight()
                 phase = "remote"
                 if api.base() != cycle.e["base"] or api.ref_target() != (None, None):
                     raise Refused("test source or remote state differs")
@@ -706,7 +724,10 @@ def run_cycle(api=None, *, resume_request=None, test_request=None):
                 cycle.restore("candidate_dir", cycle.e["candidate"])
                 reconciliation = {"at": time.time(), "reconciled": proof}
                 phase = "claim"
-                queue.test_ft_d01(test_request, reconciliation)
+                if repairing:
+                    queue.repair_ft_d01(test_request, reconciliation)
+                else:
+                    queue.test_ft_d01(test_request, reconciliation)
                 claimed = True
                 cycle.e["test_once"] = {"expected": test_request, **reconciliation}
                 record = queue.get(TASK_ID)
@@ -765,7 +786,16 @@ def run_cycle(api=None, *, resume_request=None, test_request=None):
                 baseline = cycle.restore("baseline_dir", cycle.e["baseline"])
                 candidate = cycle.restore("candidate_dir", cycle.e["candidate"])
                 with runtime.ai_session():
+                    if repairing:
+                        previous = cycle.e["repair_once"]["previous"]
+                        candidate = cycle.generate(baseline, candidate)
+                        if (cycle.e.get("candidate_stage") != "test"
+                                or cycle.e["candidate"] == previous["candidate"]):
+                            raise Refused("single correction produced no complete changed candidate")
+                        Cycle(api, queue, state, previous).restore("candidate_dir", previous["candidate"])
                     cycle.test_and_review(baseline, candidate)
+                if repairing:
+                    Cycle(api, queue, state, previous).restore("candidate_dir", previous["candidate"])
                 cycle.restore("baseline_dir", cycle.e["baseline"])
                 cycle.restore("candidate_dir", cycle.e["candidate"])
                 if cycle.e.get("candidate_stage") == "reviewed_pending":

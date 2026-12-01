@@ -17,6 +17,125 @@ from test_p5_ft_d01 import API
 
 
 class GateTests(unittest.TestCase):
+    def rejected_candidate(self):
+        from test_p5_ft_d01 import Worker
+        from scripts.p5_ft_d01_api import ObservationCommandFailed
+        with patch('scripts.p5_ft_d01.accept', side_effect=ObservationCommandFailed(1,'reference')):
+            self.assertEqual(run_cycle(self.api,test_request=self.expected),'BLOCKED_HUMAN')
+        request=resume_fingerprint(self.queue.get('FT-D01'))
+        with patch.object(Worker,'generate',return_value='{"approved":false,"reason":"synthetic provenance and callback handoff defects"}'):
+            self.assertEqual(run_cycle(self.api,test_request=request),'BLOCKED_HUMAN')
+        row=self.queue.get('FT-D01')
+        self.assertEqual(row['evidence']['reviews'],1)
+        self.api.calls.clear()
+        # Advance the fake clock past the real 600-second cadence; retain policy.
+        patch('ai_quota.engine.time.time',return_value=time.time()+605).start()
+        return row,resume_fingerprint(row)
+
+    def test_explicit_correction_generates_once_tests_reviews_and_preserves_history(self):
+        from test_p5_ft_d01 import Worker
+        before,request=self.rejected_candidate()
+        original=Worker.generate
+        def corrected(worker,prompt,output,*,review=False):
+            result=original(worker,prompt,output,review=review)
+            if not review:
+                self.assertIn('synthetic provenance and callback handoff defects',prompt)
+                path=worker.path/'bat_analyser/window.py'
+                path.write_text(path.read_text()+'\n# fictional correction\n')
+            return result
+        with patch.object(Worker,'generate',corrected), \
+                patch.object(Cycle,'publish',side_effect=AssertionError('no publication')):
+            self.assertEqual(run_cycle(self.api,repair_request=request),'BLOCKED_HUMAN')
+        after=self.queue.get('FT-D01');e=after['evidence'];old=before['evidence']
+        self.assertEqual((e['generations'],e['reviews']),(3,2))
+        self.assertEqual(self.api.calls,['generate','review'])
+        self.assertEqual(e['candidate_stage'],'approved')
+        self.assertTrue(e['reviewed'])
+        self.assertNotEqual(e['candidate_dir'],old['candidate_dir'])
+        self.assertNotEqual(e['candidate'],old['candidate'])
+        for key in ('candidate','candidate_dir','tests','acceptance_checkpoint','review_outcome','test_once','generations','reviews'):
+            self.assertEqual(e['repair_once']['previous'][key],old[key])
+        self.assertEqual((e['baseline'],e['baseline_dir'],e['started']),
+                         (old['baseline'],old['baseline_dir'],old['started']))
+        self.assertEqual(after['attempts'],before['attempts']+1)
+        self.assertEqual(run_cycle(self.api,repair_request=resume_fingerprint(after)),'TEST_REFUSED')
+        self.assertEqual(run_cycle(self.api),'BLOCKED_HUMAN')
+        self.assertEqual(self.api.calls,['generate','review'])
+
+    def test_correction_cannot_be_requested_through_test_entry(self):
+        before,request=self.rejected_candidate()
+        self.assertEqual(run_cycle(self.api,test_request=request),'TEST_REFUSED')
+        self.assertEqual(self.queue.get('FT-D01'),before)
+        self.assertEqual(self.api.calls,[])
+
+    def test_correction_rejects_mixed_malformed_and_stale_requests(self):
+        before,request=self.rejected_candidate()
+        for kwargs in ({'repair_request':request,'test_request':request},
+                       {'repair_request':request,'resume_request':'{}'},
+                       {'repair_request':None,'test_request':42},
+                       {'repair_request':{}},{'repair_request':'x'*65},
+                       {'repair_request':'0'*64}):
+            self.assertIn(run_cycle(self.api,**kwargs),('REQUEST_REFUSED','TEST_REFUSED'))
+            self.assertEqual(self.queue.get('FT-D01'),before)
+        self.assertEqual(self.api.calls,[])
+
+    def test_correction_refuses_missing_receipts_budget_or_ambiguous_history(self):
+        before,request=self.rejected_candidate()
+        for change in ({'reviews':2},{'generations':3},{'repair_once':{'already':True}},
+                       {'tests':None},{'acceptance_checkpoint':{}},
+                       {'review_outcome':{'approved':True,'reason':'fictional'}},
+                       {'reference_retry':None},{'intent':'unconfirmed publication'}):
+            original=before['evidence']
+            self.queue.update('FT-D01','BLOCKED_HUMAN',error=before['last_error'],
+                              evidence={**original,**change})
+            current=self.queue.get('FT-D01')
+            self.assertEqual(run_cycle(self.api,repair_request=resume_fingerprint(current)),'TEST_REFUSED')
+            self.assertEqual(self.queue.get('FT-D01'),current)
+        self.assertEqual(self.api.calls,[])
+
+    def test_correction_claim_concurrency_has_one_winner(self):
+        before,request=self.rejected_candidate()
+        def claim(_):
+            try:
+                DevelopmentQueue(self.root/'development.sqlite3').repair_ft_d01(request,{'at':1})
+                return True
+            except ValueError:return False
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sum(pool.map(claim,range(2))),1)
+        after=self.queue.get('FT-D01')
+        self.assertEqual(after['attempts'],before['attempts']+1)
+        self.assertEqual(after['evidence']['generations'],2)
+
+    def test_correction_generation_failure_keeps_old_receipts_and_cannot_retry(self):
+        from test_p5_ft_d01 import Worker
+        before,request=self.rejected_candidate()
+        with patch.object(Worker,'generate',side_effect=RuntimeError('fictional private stream')):
+            self.assertEqual(run_cycle(self.api,repair_request=request),'BLOCKED_HUMAN')
+        after=self.queue.get('FT-D01');e=after['evidence']
+        self.assertEqual((e['generations'],e['reviews']),(3,1))
+        self.assertEqual(e['candidate'],before['evidence']['candidate'])
+        self.assertEqual(e['failure']['operation'],'generation')
+        self.assertNotIn('fictional private stream',json.dumps(e))
+        self.assertEqual(e['repair_once']['previous']['tests'],before['evidence']['tests'])
+        self.assertEqual(run_cycle(self.api,repair_request=resume_fingerprint(after)),'TEST_REFUSED')
+
+    def test_correction_rejects_unchanged_candidate_without_retesting(self):
+        from test_p5_ft_d01 import Worker
+        before,request=self.rejected_candidate()
+        with patch.object(Worker,'generate',return_value='fictional unchanged output'), \
+                patch('scripts.p5_ft_d01.accept',side_effect=AssertionError('no repeated acceptance')):
+            self.assertEqual(run_cycle(self.api,repair_request=request),'BLOCKED_HUMAN')
+        e=self.queue.get('FT-D01')['evidence']
+        self.assertEqual((e['generations'],e['reviews']),(3,1))
+        self.assertNotEqual(e['candidate_stage'],'approved')
+
+    def test_interrupted_correction_never_restarts_even_with_bad_request(self):
+        before,request=self.rejected_candidate()
+        self.queue.repair_ft_d01(request,{'at':1})
+        self.assertEqual(run_cycle(self.api,repair_request={}),'BLOCKED_HUMAN')
+        self.assertEqual(self.api.calls,[])
+        self.assertEqual(self.queue.get('FT-D01')['evidence']['failure']['operation'],'interrupted_validation')
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

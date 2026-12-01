@@ -153,6 +153,39 @@ class DevelopmentQueue(Queue):
                        (json.dumps(e, sort_keys=True),))
             self.event(db, "FT-D01", "TEST_REFERENCE_RETRY" if reference_retry else "TEST_ONCE", e["test_once"], time.time())
 
+    def repair_ft_d01(self, expected, reconciliation):
+        """One last correction after a tested, explicitly rejected candidate."""
+        with self.transaction() as db:
+            row = db.execute("SELECT * FROM development_tasks WHERE id='FT-D01'").fetchone()
+            record = dict(row) if row else {}
+            for key in ("definition", "evidence"):
+                if key in record:
+                    record[key] = json.loads(record[key])
+            e = record.get("evidence", {})
+            review = e.get("review_outcome")
+            if (resume_fingerprint(record) != expected or record.get("state") != "BLOCKED_HUMAN"
+                    or record.get("last_error") != "FT-D01 validation failed; inspect test/review receipts"
+                    or e.get("candidate_stage") != "repair" or e.get("repair_reason") != "review"
+                    or e.get("generations") != 2 or e.get("reviews") != 1
+                    or not all(e.get(k) for k in ("candidate", "candidate_dir", "baseline", "baseline_dir",
+                                                "resume_once", "test_once", "reference_retry", "tests", "acceptance_checkpoint"))
+                    or type(review) is not dict or set(review) != {"approved", "reason"}
+                    or review["approved"] is not False or type(review["reason"]) is not str
+                    or not 0 < len(review["reason"]) <= 2000
+                    or any(e.get(k) for k in ("repair_once", "failure", "intent", "pr", "head", "publications",
+                                            "reviewed", "review_pending", "reviewed_dir", "patch"))):
+                raise ValueError("FT-D01 correction state changed or is ambiguous")
+            if db.execute("SELECT 1 FROM development_tasks WHERE state IN ('RUNNING','TESTING','REPAIRING','REVIEWING')").fetchone():
+                raise ValueError("shared development worker busy")
+            previous = {k: e.get(k) for k in ("candidate", "candidate_dir", "tests", "acceptance_checkpoint",
+                                               "review_outcome", "test_once", "generations", "reviews")}
+            e["repair_once"] = {"expected": expected, **reconciliation, "previous": previous}
+            e.update(test_once={"expected": expected, **reconciliation}, tests=None,
+                     acceptance_checkpoint=None, review_outcome=None, reviewed=False)
+            db.execute("UPDATE development_tasks SET state='RUNNING',attempts=attempts+1,evidence=? WHERE id='FT-D01'",
+                       (json.dumps(e, sort_keys=True),))
+            self.event(db, "FT-D01", "REPAIR_ONCE", e["repair_once"], time.time())
+
 
 @contextmanager
 def cycle_lock(path):

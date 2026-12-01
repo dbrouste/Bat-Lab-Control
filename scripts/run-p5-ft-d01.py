@@ -14,8 +14,10 @@ if __name__ == "__main__":
     try:
         request = os.environ.get("BATLAB_P5_FTD01_RESUME", "")
         test_request = os.environ.get("BATLAB_P5_FTD01_TEST", "")
+        repair_request = os.environ.get("BATLAB_P5_FTD01_REPAIR", "")
         result = run_cycle(resume_request=request or None,
-                           test_request=test_request or None)
+                           test_request=test_request or None,
+                           repair_request=repair_request or None)
     except Exception:
         raise SystemExit("FT-D01 could not open its shared controller state") from None
     print("FT-D01:", result, flush=True)
