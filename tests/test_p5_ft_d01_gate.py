@@ -17,6 +17,33 @@ from test_p5_ft_d01 import API
 
 
 class GateTests(unittest.TestCase):
+    def correction_proof(self):
+        return {'at':time.time(),'reconciled':self.api.reconcile_candidate(None)}
+
+    def test_correction_cas_requires_fresh_closed_remote_absent_proof(self):
+        before,request=self.rejected_candidate()
+        proofs=[]
+        for at in (1,time.time()-121,time.time()+1):
+            proof=self.correction_proof();proof['at']=at;proofs.append(proof)
+        for key,value in (('remote','present'),('finished',None),('reservation','e'*32)):
+            proof=self.correction_proof();proof['reconciled'][key]=value;proofs.append(proof)
+        for proof in proofs:
+            with self.assertRaises(ValueError):self.queue.repair_ft_d01(request,proof)
+            self.assertEqual(self.queue.get('FT-D01'),before)
+
+    def test_correction_cas_rechecks_deadline_after_snapshot_rebuild(self):
+        from scripts.p5_ft_d01 import WAIT_LIMIT
+        before,request=self.rejected_candidate();original=Cycle.review_snapshot
+        with patch('time.time',return_value=time.time()) as clock:
+            proof=self.correction_proof()
+            def delayed(cycle,*args):
+                result=original(cycle,*args)
+                clock.return_value=before['evidence']['started']+WAIT_LIMIT+1
+                return result
+            with patch.object(Cycle,'review_snapshot',delayed):
+                with self.assertRaises(ValueError):self.queue.repair_ft_d01(request,proof)
+        self.assertEqual(self.queue.get('FT-D01'),before)
+
     def rejected_candidate(self):
         from test_p5_ft_d01 import Worker
         from scripts.p5_ft_d01_api import ObservationCommandFailed
@@ -97,7 +124,7 @@ class GateTests(unittest.TestCase):
         before,request=self.rejected_candidate()
         def claim(_):
             try:
-                DevelopmentQueue(self.root/'development.sqlite3').repair_ft_d01(request,{'at':time.time(),'reconciled':{'descendants':'stopped','outcome':'success'}})
+                DevelopmentQueue(self.root/'development.sqlite3').repair_ft_d01(request,self.correction_proof())
                 return True
             except ValueError:return False
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -131,7 +158,7 @@ class GateTests(unittest.TestCase):
 
     def test_interrupted_correction_never_restarts_even_with_bad_request(self):
         before,request=self.rejected_candidate()
-        self.queue.repair_ft_d01(request,{'at':time.time(),'reconciled':{'descendants':'stopped','outcome':'success'}})
+        self.queue.repair_ft_d01(request,self.correction_proof())
         self.assertEqual(run_cycle(self.api,repair_request={}),'BLOCKED_HUMAN')
         self.assertEqual(self.api.calls,[])
         self.assertEqual(self.queue.get('FT-D01')['evidence']['failure']['operation'],'interrupted_validation')
@@ -156,7 +183,7 @@ class GateTests(unittest.TestCase):
                               evidence={**before['evidence'],**change})
             current=self.queue.get('FT-D01')
             with self.assertRaises(ValueError):
-                self.queue.repair_ft_d01(resume_fingerprint(current),{'at':time.time(),'reconciled':{'descendants':'stopped','outcome':'success'}})
+                self.queue.repair_ft_d01(resume_fingerprint(current),self.correction_proof())
             self.assertEqual(self.queue.get('FT-D01'),current)
 
     def test_preclaim_correction_quota_refusal_is_bounded_and_preserves_nonce(self):
@@ -192,7 +219,7 @@ class GateTests(unittest.TestCase):
                           evidence={'tests':tests,'acceptance_checkpoint':tests})
         current=self.queue.get('FT-D01')
         with self.assertRaises(ValueError):
-            self.queue.repair_ft_d01(resume_fingerprint(current),{'at':time.time(),'reconciled':{'descendants':'stopped','outcome':'success'}})
+            self.queue.repair_ft_d01(resume_fingerprint(current),self.correction_proof())
         self.assertEqual(self.queue.get('FT-D01'),current)
 
     def test_correction_cas_refuses_replayed_claim_and_float_checkpoint(self):
@@ -206,7 +233,7 @@ class GateTests(unittest.TestCase):
             self.queue.update('FT-D01','BLOCKED_HUMAN',error=before['last_error'],evidence={**original,**change})
             current=self.queue.get('FT-D01')
             with self.assertRaises(ValueError):
-                self.queue.repair_ft_d01(resume_fingerprint(current),{'at':time.time(),'reconciled':{'descendants':'stopped','outcome':'success'}})
+                self.queue.repair_ft_d01(resume_fingerprint(current),self.correction_proof())
             self.assertEqual(self.queue.get('FT-D01'),current)
 
     def test_correction_future_or_nonfinite_times_never_consume_claim(self):
@@ -220,7 +247,7 @@ class GateTests(unittest.TestCase):
             self.assertEqual(run_cycle(self.api,repair_request=fingerprint),'TEST_REFUSED')
             self.assertEqual(resume_fingerprint(self.queue.get('FT-D01')),fingerprint)
             with self.assertRaises(ValueError):
-                self.queue.repair_ft_d01(fingerprint,{'at':time.time(),'reconciled':{'descendants':'stopped','outcome':'success'}})
+                self.queue.repair_ft_d01(fingerprint,self.correction_proof())
         self.assertEqual(self.api.calls,[])
 
     def setUp(self):
@@ -244,7 +271,8 @@ class GateTests(unittest.TestCase):
         self.before = self.queue.get('FT-D01')
         self.expected = resume_fingerprint(self.before)
         self.api.calls.clear()
-        self.api.reconcile_candidate = lambda path: {'outcome':'success','descendants':'stopped'}
+        closed = {'reservation':'d'*32,'finished':time.time(),'outcome':'success','descendants':'stopped','remote':'absent'}
+        self.api.reconcile_candidate = lambda path: dict(closed)
         def accepted(worker, source, snapshot, *, authorize):
             authorize()
             return {'version':RECEIPT_VERSION,'snapshot':digest(snapshot),'reference':'a'*64,'native':'b'*64}

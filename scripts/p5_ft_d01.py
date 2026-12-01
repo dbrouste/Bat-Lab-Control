@@ -701,7 +701,8 @@ def run_cycle(api=None, *, resume_request=None, test_request=None, repair_reques
                 phase = "runner"
                 api.runner()
                 phase = "deadline"
-                if not ft_d01_due(record, time.time()):
+                if (repairing and not ft_d01_due(record, time.time())
+                        or not repairing and time.time() - cycle.e.get("started", 0) > WAIT_LIMIT):
                     raise Refused("FT-D01 bounded cycle deadline expired")
                 phase = "quota"
                 if not api.quota_active() or api.quota().summary()["active"]:

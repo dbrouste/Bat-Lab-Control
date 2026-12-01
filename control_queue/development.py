@@ -41,8 +41,21 @@ def _ft_claim(value):
             and _hex(value["expected"], 64)
             and type(value["at"]) in (float, int) and 0 < value["at"] <= time.time()
             and type(value["reconciled"]) is dict
-            and value["reconciled"].get("descendants") == "stopped"
-            and value["reconciled"].get("outcome") == "success")
+            and set(value["reconciled"]) == {"reservation", "finished", "descendants", "outcome", "remote"}
+            and _hex(value["reconciled"]["reservation"], 32)
+            and type(value["reconciled"]["finished"]) in (float, int)
+            and 0 < value["reconciled"]["finished"] <= value["at"]
+            and value["reconciled"]["descendants"] == "stopped"
+            and value["reconciled"]["outcome"] == "success"
+            and value["reconciled"]["remote"] == "absent")
+
+
+def _ft_fresh_reconciliation(e, expected, reconciliation, now):
+    return (type(reconciliation) is dict and set(reconciliation) == {"at", "reconciled"}
+            and _ft_claim({"expected": expected, **reconciliation})
+            and e["test_once"]["at"] <= reconciliation["at"] <= now
+            and now - reconciliation["at"] <= 120
+            and reconciliation["reconciled"] == e["test_once"]["reconciled"])
 
 
 def _ft_repair_history(e):
@@ -227,8 +240,7 @@ class DevelopmentQueue(Queue):
                     or type(e.get("generations")) is not int or e["generations"] != 2
                     or type(e.get("reviews")) is not int or e["reviews"] != 1
                     or not _ft_repair_history(e)
-                    or type(reconciliation) is not dict or set(reconciliation) != {"at", "reconciled"}
-                    or not _ft_claim({"expected": expected, **reconciliation})
+                    or not _ft_fresh_reconciliation(e, expected, reconciliation, time.time())
                     or type(review) is not dict or set(review) != {"approved", "reason"}
                     or review["approved"] is not False or type(review["reason"]) is not str
                     or not 0 < len(review["reason"]) <= 2000 or not review["reason"].strip()
@@ -250,6 +262,9 @@ class DevelopmentQueue(Queue):
                 raise ValueError("FT-D01 correction source receipt differs")
             if db.execute("SELECT 1 FROM development_tasks WHERE state IN ('RUNNING','TESTING','REPAIRING','REVIEWING')").fetchone():
                 raise ValueError("shared development worker busy")
+            if (not ft_d01_due(record, time.time())
+                    or not _ft_fresh_reconciliation(e, expected, reconciliation, time.time())):
+                raise ValueError("FT-D01 correction reconciliation or deadline expired")
             previous = {k: e.get(k) for k in ("candidate", "candidate_dir", "tests", "acceptance_checkpoint",
                                                "review_outcome", "test_once", "generations", "reviews")}
             e["repair_once"] = {"expected": expected, **reconciliation, "previous": previous}
