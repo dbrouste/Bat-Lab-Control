@@ -52,6 +52,7 @@ jobs:
           GH_P5_ANALYSER_TOKEN: ${{ secrets.BATLAB_PUSH_TOKEN }}
           BATLAB_P5_FTD01_RESUME: ${{ vars.BATLAB_P5_FTD01_RESUME }}
           BATLAB_P5_FTD01_TEST: ${{ vars.BATLAB_P5_FTD01_TEST }}
+          BATLAB_P5_FTD01_REPAIR: ${{ vars.BATLAB_P5_FTD01_REPAIR }}
         run: |
           $ErrorActionPreference = 'Stop'
           $python = $env:BATLAB_P5_PYTHON

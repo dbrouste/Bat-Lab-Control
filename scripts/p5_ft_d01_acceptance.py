@@ -101,6 +101,9 @@ def observe(worker, source, mode):
     failed = False
     try:
         # This returns only after the MXC command exits successfully at OS level.
+        guard = getattr(worker, "before_observation", None)
+        if guard is not None:
+            guard()
         worker.run_observation([sys.executable, "-I", "-B", source / HARNESS,
                                 mode, source, source.parent / "upstream", output])
         check_directory(directory, anchor=anchor)

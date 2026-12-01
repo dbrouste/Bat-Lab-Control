@@ -9,7 +9,7 @@ import uuid
 
 from ai_quota import runtime
 from ai_quota.engine import Decision, Snapshot, decide
-from control_queue.development import DevelopmentQueue, cycle_lock, resume_fingerprint
+from control_queue.development import DevelopmentQueue, cycle_lock, resume_fingerprint, ft_d01_due, FT_D01_WAIT_LIMIT
 from control_queue.schema import strict_json
 from scripts.p4_source_worker import IsolationUnavailable, WorkerCommandFailed
 from scripts.p5_ft_d01_acceptance import CASE_CONTRACT, HARNESS_SOURCE, accept, receipt_matches
@@ -25,7 +25,7 @@ TERMINAL = {"FAILED", "BLOCKED_HUMAN", "COMPLETED"}
 MAX_GENERATIONS = 3
 MAX_REVIEWS = 3
 WAIT = 600
-WAIT_LIMIT = 7 * 86400
+WAIT_LIMIT = FT_D01_WAIT_LIMIT
 CI_LIMIT = 24 * 3600
 REVIEW_FILE = "ft-d01-review.patch"
 
@@ -67,7 +67,7 @@ def review_approved(value):
         return False
     return (type(result) is dict and set(result) == {"approved", "reason"}
             and result["approved"] is True and type(result["reason"]) is str
-            and 0 < len(result["reason"].strip()) <= 2000)
+            and 0 < len(result["reason"]) <= 2000 and bool(result["reason"].strip()))
 
 
 class Cycle:
@@ -116,12 +116,16 @@ class Cycle:
             "legacy reservation not unambiguously closed in failure": "reservations_uncertain",
             "shared development worker busy": "development_busy",
             "FT-D01 test state changed or is ambiguous": "task_changed",
+            "FT-D01 correction state changed or is ambiguous": "task_changed",
+            "correction requires matching completed acceptance receipts": "acceptance_incomplete",
             "test request or expected state differs": "request_changed",
             "FT-D01 bounded cycle deadline expired": "task_deadline",
             "quota mode or active reservation refused": "quota_busy",
             "test source or remote state differs": "remote_changed",
         }
         data = {"version": 1, "phase": phase, "exception": type(exc).__name__[:64]}
+        if isinstance(exc, runtime.QuotaDeferred):
+            data["reason"] = "quota_unavailable"
         if isinstance(exc, (Refused, RunnerWait, ValueError)):
             data["reason"] = reasons.get(str(exc), "other_fixed_refusal")
         if isinstance(exc, HttpFailure):
@@ -253,6 +257,10 @@ class Cycle:
         return {**files, HARNESS: HARNESS_SOURCE,
                 REVIEW_FILE: ordered_diff(baseline, files, changed)}
 
+    def repair_deadline(self):
+        if self.e.get("repair_once") and not ft_d01_due({"evidence": self.e, "retry_at": 0}, time.time()):
+            raise Refused("FT-D01 bounded cycle deadline expired")
+
     def model(self, worker, directory, prompt, *, review=False):
         count = "reviews" if review else "generations"
         limit = MAX_REVIEWS if review else MAX_GENERATIONS
@@ -264,9 +272,11 @@ class Cycle:
         # Represent a failed read explicitly so this turn remains fail-closed.
         if snap is None:
             snap = Snapshot(time.time(), ())
+        self.repair_deadline()
         with runtime.admission("FT-D01:" + ("review" if review else "generation"),
                                quota=self.quota, snapshot=snap,
                                observation=not self.api.quota_active()):
+            self.repair_deadline()
             self.save(**{count: self.e.get(count, 0) + 1})
             # CLI final messages are private host output, never source/receipt
             # artifacts. MXC denies this home even to a writable model worker.
@@ -276,6 +286,7 @@ class Cycle:
             output = private / ("review.json" if review else "generation.txt")
             returned = False
             try:
+                self.repair_deadline()
                 result = worker.generate(prompt, output, review=review)
                 returned = True
                 output.unlink(missing_ok=True)
@@ -314,6 +325,10 @@ class Cycle:
                 "ci": "Correct the failing fixed CI workflow regressions in the previous candidate.",
                 "incomplete": "Complete the required source and executable regression tests.",
             }.get(action, "Implement the fixed task.")
+            if self.e.get("repair_once"):
+                feedback = self.e["repair_once"]["previous"]["review_outcome"]["reason"]
+                repair += ("\nAddress this bounded review feedback within the fixed scope only; "
+                           "add executable synthetic regressions for both defects: " + json.dumps(feedback))
             self.save("REPAIRING" if generation else "RUNNING")
             output = self.model(worker, directory, SPEC + "\n" + CASE_CONTRACT + "\n" + repair)
             files = self.staged_files(source)
@@ -342,6 +357,7 @@ class Cycle:
                 worker.close()
 
     def test_and_review(self, baseline, files):
+        self.repair_deadline()
         if self.e["candidate_stage"] == "review":
             self.quota_preflight()
         self.preflight()
@@ -350,10 +366,16 @@ class Cycle:
         tested = self.review_snapshot(baseline, files, changed)
         expected = hashes(tested)
         source, worker = self.stage_source(directory, tested)
+        if self.e.get("repair_once"):
+            worker.before_observation = self.repair_deadline
 
         def unchanged():
             if hashes(self.staged_files(source)) != expected:
                 raise Refused("source digest changed during test or review")
+
+        def authorize_observation():
+            self.api.authorize()
+            self.repair_deadline()
 
         try:
             if (self.e["candidate_stage"] == "test"
@@ -362,9 +384,10 @@ class Cycle:
                 self.save("TESTING")
                 worker.probe(review=True)
                 unchanged()
+                self.repair_deadline()
                 try:
                     results = {"acceptance": accept(worker, source, expected,
-                                                    authorize=self.api.authorize)}
+                                                    authorize=authorize_observation)}
                 except WorkerCommandFailed as exc:
                     unchanged()
                     if self.e.get("test_once"):
@@ -377,6 +400,7 @@ class Cycle:
                 suites = [("test_tracker_evidence.py", 4), ("test_tracker_evidence_ui.py", 3)]
                 for pattern, minimum in suites:
                     self.api.authorize()
+                    self.repair_deadline()
                     try:
                         result = worker.run_tests(pattern)
                     except WorkerCommandFailed as exc:
@@ -415,12 +439,14 @@ class Cycle:
                     decision = strict_json(review)
                     if (type(decision) is dict and set(decision) == {"approved", "reason"}
                             and type(decision["approved"]) is bool and type(decision["reason"]) is str
-                            and 0 < len(decision["reason"]) <= 2000):
+                            and 0 < len(decision["reason"]) <= 2000 and decision["reason"].strip()):
                         # Private structured decision; never emitted to Actions.
                         self.save(review_outcome=decision)
                 except (ValueError, RecursionError):
                     pass
-            if not review_approved(review):
+            self.repair_deadline()
+            if (not review_approved(review) or self.e.get("test_once")
+                    and not review_approved(json.dumps(self.e.get("review_outcome")))):
                 self.save(candidate_stage="repair", repair_reason="review", reviewed=False)
                 return
             patch = hashes({path: files[path] for path in changed})
@@ -624,7 +650,7 @@ class Cycle:
         self.publish(baseline, candidate)
 
 
-def run_cycle(api=None, *, resume_request=None, test_request=None):
+def run_cycle(api=None, *, resume_request=None, test_request=None, repair_request=None):
     """Run exactly one fixed FT-D01 cycle using the shared development lock."""
     api = LiveAPI() if api is None else api
     trusted_state = api.state()
@@ -648,6 +674,7 @@ def run_cycle(api=None, *, resume_request=None, test_request=None):
         record = queue.get(TASK_ID)
         resumed = False
         testing = False
+        repairing = False
         if record["state"] in IN_FLIGHT:
             cycle = Cycle(api, queue, state, record["evidence"])
             if not record["evidence"].get("resume_once"):
@@ -659,6 +686,12 @@ def run_cycle(api=None, *, resume_request=None, test_request=None):
                             else "interrupted single recovery; reconcile descendants and quota; no automatic retry")
             return cycle.stage
         # Decode operator configuration only after interrupted claims are stopped.
+        if repair_request is not None:
+            if (resume_request is not None or test_request is not None
+                    or type(repair_request) is not str or len(repair_request) > 64):
+                return "REQUEST_REFUSED"
+            test_request = repair_request
+            repairing = True
         if (test_request is not None and (type(test_request) is not str or len(test_request) > 64)
                 or resume_request is not None and test_request is not None):
             return "REQUEST_REFUSED"
@@ -685,7 +718,8 @@ def run_cycle(api=None, *, resume_request=None, test_request=None):
                 phase = "runner"
                 api.runner()
                 phase = "deadline"
-                if time.time() - cycle.e.get("started", 0) > WAIT_LIMIT:
+                if (repairing and not ft_d01_due(record, time.time())
+                        or not repairing and time.time() - cycle.e.get("started", 0) > WAIT_LIMIT):
                     raise Refused("FT-D01 bounded cycle deadline expired")
                 phase = "quota"
                 if not api.quota_active() or api.quota().summary()["active"]:
@@ -696,6 +730,21 @@ def run_cycle(api=None, *, resume_request=None, test_request=None):
                 candidate = cycle.restore("candidate_dir", cycle.e["candidate"])
                 phase = "scope"
                 patch_paths(hashes(baseline), hashes(candidate))
+                if repairing:
+                    expected = hashes(cycle.review_snapshot(baseline, candidate,
+                                                           patch_paths(hashes(baseline), hashes(candidate))))
+                    if (not receipt_matches(cycle.e.get("tests"), expected)
+                            or cycle.e.get("acceptance_checkpoint") != cycle.e.get("tests")):
+                        raise Refused("correction requires matching completed acceptance receipts")
+                    phase = "quota"
+                    cycle.quota_preflight()
+                    # Reuse every admission rule without reserving a session:
+                    # cadence, pacing, project budget, priority and freshness.
+                    decision = cycle.quota.acquire("bat_lab", "FT-D01:repair-preflight",
+                                                   api.snapshot(), necessary=True, observation=True)
+                    if decision.reason != "observation: would admit":
+                        raise runtime.QuotaDeferred(decision)
+                observed_at = time.time()
                 phase = "remote"
                 if api.base() != cycle.e["base"] or api.ref_target() != (None, None):
                     raise Refused("test source or remote state differs")
@@ -704,14 +753,19 @@ def run_cycle(api=None, *, resume_request=None, test_request=None):
                 phase = "rehash"
                 cycle.restore("baseline_dir", cycle.e["baseline"])
                 cycle.restore("candidate_dir", cycle.e["candidate"])
-                reconciliation = {"at": time.time(), "reconciled": proof}
+                reconciliation = {"at": observed_at if repairing else time.time(), "reconciled": proof}
                 phase = "claim"
-                queue.test_ft_d01(test_request, reconciliation)
-                claimed = True
-                cycle.e["test_once"] = {"expected": test_request, **reconciliation}
-                record = queue.get(TASK_ID)
+                if repairing:
+                    record = queue.repair_ft_d01(test_request, reconciliation)
+                    claimed = True
+                    cycle.e = record["evidence"]
+                else:
+                    queue.test_ft_d01(test_request, reconciliation)
+                    claimed = True
+                    cycle.e["test_once"] = {"expected": test_request, **reconciliation}
+                    record = queue.get(TASK_ID)
                 resumed = testing = True
-            except Exception as exc:
+            except (Exception, runtime.QuotaDeferred) as exc:
                 if claimed:
                     cycle.fail_stop(exc, "validation_claim", "FT-D01 validation claim interrupted; no automatic retry")
                     return cycle.stage
@@ -765,14 +819,30 @@ def run_cycle(api=None, *, resume_request=None, test_request=None):
                 baseline = cycle.restore("baseline_dir", cycle.e["baseline"])
                 candidate = cycle.restore("candidate_dir", cycle.e["candidate"])
                 with runtime.ai_session():
+                    if repairing:
+                        cycle.repair_deadline()
+                        previous = cycle.e["repair_once"]["previous"]
+                        candidate = cycle.generate(baseline, candidate)
+                        if (cycle.e.get("candidate_stage") != "test"
+                                or cycle.e["candidate"] == previous["candidate"]):
+                            raise Refused("single correction produced no complete changed candidate")
+                        Cycle(api, queue, state, previous).restore("candidate_dir", previous["candidate"])
+                        cycle.repair_deadline()
                     cycle.test_and_review(baseline, candidate)
+                if repairing:
+                    Cycle(api, queue, state, previous).restore("candidate_dir", previous["candidate"])
                 cycle.restore("baseline_dir", cycle.e["baseline"])
                 cycle.restore("candidate_dir", cycle.e["candidate"])
+                cycle.repair_deadline()
                 if cycle.e.get("candidate_stage") == "reviewed_pending":
                     pending = cycle.e["review_pending"]
-                    cycle.save("BLOCKED_HUMAN", reason="FT-D01 candidate validated; awaiting FT-D01-PR",
-                               candidate_stage="approved", reviewed=True, reviewed_dir=pending["directory"],
-                               patch=pending["patch"], review_pending=None)
+                    if repairing:
+                        cycle.e = queue.approve_ft_d01_repair(cycle.e)
+                        cycle.stage = "BLOCKED_HUMAN"
+                    else:
+                        cycle.save("BLOCKED_HUMAN", reason="FT-D01 candidate validated; awaiting FT-D01-PR",
+                                   candidate_stage="approved", reviewed=True, reviewed_dir=pending["directory"],
+                                   patch=pending["patch"], review_pending=None)
                 else:
                     cycle.stop("FT-D01 validation failed; inspect test/review receipts")
             else:

@@ -199,3 +199,24 @@ categories. The queue stores their directory and the same bounded metadata.
 They never contain exception messages, command lines, prompts or raw streams.
 The isolated worker's stderr is classified in memory and discarded. A timeout
 continues to preserve the uncertain quota reservation for reconciliation.
+
+
+### Last bounded correction after source review
+
+After the unique reference retry, FT-D01-TEST may require its one remaining
+correction. Trusted operator variable `BATLAB_P5_FTD01_REPAIR` carries the exact
+record fingerprint and is mutually exclusive with RESUME and TEST. This is
+not an automatic retry. Its CAS accepts only BLOCKED_HUMAN after completed,
+matching acceptance receipts and a structured rejected first review, generation
+2, with no failure, publication intent, or prior correction claim. Admission,
+shared lock, native descendant/reservation reconciliation, source hashes,
+remote refs and original seven-day deadline are checked before use.
+
+REPAIR_ONCE archives the rejected candidate identity/hashes, test checkpoint,
+review decision, previous claim and counters. Counters and baseline are never
+reset. One existing SourceWorker generation receives the bounded review reason,
+then a changed complete candidate must pass acceptance and source review once.
+The original candidate is rehashed before tests and after review. Generation or
+validation failure stops with receipts; timeout/interruption keeps existing
+uncertainty protections. No repair loop or publication is permitted, and a
+second correction claim is refused even with a fresh fingerprint.
