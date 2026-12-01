@@ -658,20 +658,21 @@ for path, mode in ((tracker, 'r+b'), (root/'synthetic-write-canary', 'xb'),
     raise SystemExit(31)
 print('UPSTREAM_READ')
 """
+        succeeded = False
         try:
             result = self.command([sys.executable, "-I", "-B", "-c", program, upstream, tracker,
                                    artifacts, denied_temp], timeout=60)
+            if result.strip() != "UPSTREAM_READ":
+                raise IsolationUnavailable("upstream read-only sandbox probe failed")
+            succeeded = True
         except WorkerCommandFailed:
             raise IsolationUnavailable("upstream read-only sandbox probe failed") from None
         finally:
-            failed = sys.exc_info()[0] is not None
             try:
                 denied_temp.unlink(missing_ok=True)
             except BaseException:
-                if not failed:
+                if succeeded:
                     raise
-        if result.strip() != "UPSTREAM_READ":
-            raise IsolationUnavailable("upstream read-only sandbox probe failed")
         self.read_only = bool(review)
         self.verified = True
 

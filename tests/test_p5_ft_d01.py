@@ -789,6 +789,31 @@ class WorkerLaunchTests(unittest.TestCase):
                     self.assertFalse(worker.verified)
                     self.assertIsNone(worker.read_only)
 
+    def test_probe_cleanup_inside_caller_exception_checks_own_success(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worker = object.__new__(EvidenceWorker)
+            worker.directory = Path(directory)
+            worker.temp = worker.directory / "source" / ".worker-temp"
+            worker.temp.mkdir(parents=True)
+            worker.artifacts = worker.directory / "observations"
+            worker.artifacts.mkdir()
+            def base_probe(*, review):
+                worker.verified = True
+                worker._configured_review = bool(review)
+            for marker in ("UPSTREAM_READ", "INVALID"):
+                with self.subTest(marker=marker), \
+                        patch("scripts.p4_source_worker.SourceWorker.probe", side_effect=base_probe), \
+                        patch.object(worker, "command", return_value=marker), \
+                        patch.object(Path, "unlink", side_effect=PermissionError("fictional cleanup")):
+                    try:
+                        raise ValueError("fictional caller exception")
+                    except ValueError:
+                        expected = PermissionError if marker == "UPSTREAM_READ" else IsolationUnavailable
+                        with self.assertRaises(expected):
+                            worker.probe(review=True)
+                    self.assertFalse(worker.verified)
+                    self.assertIsNone(worker.read_only)
+
     def test_source_only_exec_uses_mxc_and_skips_git_check(self):
         with tempfile.TemporaryDirectory() as directory:
             worker = object.__new__(EvidenceWorker)
