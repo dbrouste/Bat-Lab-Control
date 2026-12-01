@@ -366,6 +366,8 @@ class Cycle:
         tested = self.review_snapshot(baseline, files, changed)
         expected = hashes(tested)
         source, worker = self.stage_source(directory, tested)
+        if self.e.get("repair_once"):
+            worker.before_observation = self.repair_deadline
 
         def unchanged():
             if hashes(self.staged_files(source)) != expected:

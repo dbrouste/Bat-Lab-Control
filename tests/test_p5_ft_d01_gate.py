@@ -17,6 +17,44 @@ from test_p5_ft_d01 import API
 
 
 class GateTests(unittest.TestCase):
+    def test_correction_reader_blocks_claim_before_deadline_check(self):
+        import sqlite3,threading
+        from scripts.p5_ft_d01 import WAIT_LIMIT
+        before,request=self.rejected_candidate()
+        reader=sqlite3.connect(self.queue.database,isolation_level=None)
+        reader.execute('BEGIN');reader.execute('SELECT evidence FROM development_tasks').fetchall()
+        started=threading.Event()
+        with patch('time.time',return_value=time.time()) as clock,ThreadPoolExecutor(max_workers=1) as pool:
+            proof=self.correction_proof()
+            def claim():
+                started.set();return self.queue.repair_ft_d01(request,proof)
+            future=pool.submit(claim)
+            try:
+                self.assertTrue(started.wait(2));time.sleep(.05);self.assertFalse(future.done())
+                clock.return_value=before['evidence']['started']+WAIT_LIMIT+1
+            finally:reader.rollback();reader.close()
+            with self.assertRaises(ValueError):future.result(timeout=5)
+        self.assertEqual(self.queue.get('FT-D01'),before)
+
+    def test_correction_observation_setup_delay_cannot_launch_child(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from scripts.p5_ft_d01 import WAIT_LIMIT
+        from scripts.p5_ft_d01_scope import Refused
+        from scripts.p5_ft_d01_acceptance import observe
+        import tempfile
+        source=self.root/'observation-delay'/'source';source.mkdir(parents=True)
+        artifacts=source.parent/'observations';artifacts.mkdir()
+        cycle=Cycle(self.api,self.queue,self.root,{'started':time.time(),'repair_once':{'claimed':True}})
+        worker=SimpleNamespace(artifacts=artifacts,before_observation=cycle.repair_deadline,run_observation=Mock())
+        original=tempfile.mkdtemp
+        with patch('time.time',return_value=time.time()) as clock:
+            def delayed(*args,**kwargs):
+                result=original(*args,**kwargs);clock.return_value=cycle.e['started']+WAIT_LIMIT+1;return result
+            with patch('scripts.p5_ft_d01_acceptance.tempfile.mkdtemp',delayed):
+                with self.assertRaises(Refused):observe(worker,source,'reference')
+        worker.run_observation.assert_not_called()
+
     def test_correction_observation_authorization_expiry_prevents_child(self):
         from scripts.p5_ft_d01 import WAIT_LIMIT
         from test_p5_ft_d01 import Worker
@@ -39,7 +77,7 @@ class GateTests(unittest.TestCase):
         self.assertEqual((e['generations'],e['reviews']),(3,1))
 
     def test_correction_approval_rechecks_deadline_after_sqlite_lock_wait(self):
-        from contextlib import contextmanager
+        import sqlite3,threading
         from scripts.p5_ft_d01 import WAIT_LIMIT
         from test_p5_ft_d01 import Worker
         before,request=self.rejected_candidate();generate=Worker.generate;approve=DevelopmentQueue.approve_ft_d01_repair
@@ -50,13 +88,17 @@ class GateTests(unittest.TestCase):
                     path=worker.path/'bat_analyser/window.py';path.write_text(path.read_text()+'\n# fictional correction')
                 return result
             def delayed(queue,expected):
-                transaction=queue.transaction
-                @contextmanager
-                def waited():
-                    with transaction() as db:
+                reader=sqlite3.connect(queue.database,isolation_level=None)
+                reader.execute('BEGIN');reader.execute('SELECT evidence FROM development_tasks').fetchall()
+                started=threading.Event()
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    def approval():started.set();return approve(queue,expected)
+                    future=pool.submit(approval)
+                    try:
+                        self.assertTrue(started.wait(2));time.sleep(.05);self.assertFalse(future.done())
                         clock.return_value=before['evidence']['started']+WAIT_LIMIT+1
-                        yield db
-                with patch.object(queue,'transaction',waited):return approve(queue,expected)
+                    finally:reader.rollback();reader.close()
+                    return future.result(timeout=5)
             with patch.object(Worker,'generate',corrected),patch.object(DevelopmentQueue,'approve_ft_d01_repair',delayed):
                 self.assertEqual(run_cycle(self.api,repair_request=request),'BLOCKED_HUMAN')
         e=self.queue.get('FT-D01')['evidence'];self.assertFalse(e.get('reviewed'))

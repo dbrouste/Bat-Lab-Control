@@ -8,6 +8,7 @@ import json
 import hashlib
 import os
 import re
+import sqlite3
 from pathlib import Path
 import time
 
@@ -126,6 +127,21 @@ def _ft_resume(value, started, test):
 
 
 class DevelopmentQueue(Queue):
+    @contextmanager
+    def exclusive_transaction(self):
+        """FT-D01 deadline-sensitive writes must exclude commit-blocking readers."""
+        db = sqlite3.connect(self.database, timeout=10, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("BEGIN EXCLUSIVE")
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def __init__(self, database):
         super().__init__(database)
         with self.transaction() as db:
@@ -258,7 +274,7 @@ class DevelopmentQueue(Queue):
 
     def repair_ft_d01(self, expected, reconciliation):
         """One last correction after a tested, explicitly rejected candidate."""
-        with self.transaction() as db:
+        with self.exclusive_transaction() as db:
             row = db.execute("SELECT * FROM development_tasks WHERE id='FT-D01'").fetchone()
             record = dict(row) if row else {}
             for key in ("definition", "evidence"):
@@ -315,7 +331,7 @@ class DevelopmentQueue(Queue):
         """Publish validation only after taking the database write lock."""
         from scripts.p5_ft_d01 import review_approved
         from scripts.p5_ft_d01_scope import Refused
-        with self.transaction() as db:
+        with self.exclusive_transaction() as db:
             row = db.execute("SELECT * FROM development_tasks WHERE id='FT-D01'").fetchone()
             record = dict(row) if row else {}
             e = json.loads(record.get("evidence", "{}"))
