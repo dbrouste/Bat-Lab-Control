@@ -67,7 +67,7 @@ def review_approved(value):
         return False
     return (type(result) is dict and set(result) == {"approved", "reason"}
             and result["approved"] is True and type(result["reason"]) is str
-            and 0 < len(result["reason"].strip()) <= 2000)
+            and 0 < len(result["reason"]) <= 2000 and bool(result["reason"].strip()))
 
 
 class Cycle:
@@ -116,12 +116,16 @@ class Cycle:
             "legacy reservation not unambiguously closed in failure": "reservations_uncertain",
             "shared development worker busy": "development_busy",
             "FT-D01 test state changed or is ambiguous": "task_changed",
+            "FT-D01 correction state changed or is ambiguous": "task_changed",
+            "correction requires matching completed acceptance receipts": "acceptance_incomplete",
             "test request or expected state differs": "request_changed",
             "FT-D01 bounded cycle deadline expired": "task_deadline",
             "quota mode or active reservation refused": "quota_busy",
             "test source or remote state differs": "remote_changed",
         }
         data = {"version": 1, "phase": phase, "exception": type(exc).__name__[:64]}
+        if isinstance(exc, runtime.QuotaDeferred):
+            data["reason"] = "quota_unavailable"
         if isinstance(exc, (Refused, RunnerWait, ValueError)):
             data["reason"] = reasons.get(str(exc), "other_fixed_refusal")
         if isinstance(exc, HttpFailure):
@@ -419,12 +423,13 @@ class Cycle:
                     decision = strict_json(review)
                     if (type(decision) is dict and set(decision) == {"approved", "reason"}
                             and type(decision["approved"]) is bool and type(decision["reason"]) is str
-                            and 0 < len(decision["reason"]) <= 2000):
+                            and 0 < len(decision["reason"]) <= 2000 and decision["reason"].strip()):
                         # Private structured decision; never emitted to Actions.
                         self.save(review_outcome=decision)
                 except (ValueError, RecursionError):
                     pass
-            if not review_approved(review):
+            if (not review_approved(review) or self.e.get("test_once")
+                    and not review_approved(json.dumps(self.e.get("review_outcome")))):
                 self.save(candidate_stage="repair", repair_reason="review", reviewed=False)
                 return
             patch = hashes({path: files[path] for path in changed})
@@ -713,6 +718,7 @@ def run_cycle(api=None, *, resume_request=None, test_request=None, repair_reques
                     if (not receipt_matches(cycle.e.get("tests"), expected)
                             or cycle.e.get("acceptance_checkpoint") != cycle.e.get("tests")):
                         raise Refused("correction requires matching completed acceptance receipts")
+                    phase = "quota"
                     cycle.quota_preflight()
                 phase = "remote"
                 if api.base() != cycle.e["base"] or api.ref_target() != (None, None):
@@ -732,7 +738,7 @@ def run_cycle(api=None, *, resume_request=None, test_request=None, repair_reques
                 cycle.e["test_once"] = {"expected": test_request, **reconciliation}
                 record = queue.get(TASK_ID)
                 resumed = testing = True
-            except Exception as exc:
+            except (Exception, runtime.QuotaDeferred) as exc:
                 if claimed:
                     cycle.fail_stop(exc, "validation_claim", "FT-D01 validation claim interrupted; no automatic retry")
                     return cycle.stage

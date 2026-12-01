@@ -7,6 +7,8 @@ from contextlib import contextmanager
 import json
 import hashlib
 import os
+import math
+import re
 from pathlib import Path
 import time
 
@@ -20,6 +22,49 @@ STATES = frozenset(("PENDING", "READY", "RUNNING", "TESTING", "REPAIRING",
 
 def resume_fingerprint(record):
     return hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
+
+
+def _hex(value, size):
+    return type(value) is str and re.fullmatch("[0-9a-f]{%d}" % size, value) is not None
+
+
+def _ft_claim(value):
+    return (type(value) is dict and set(value) == {"expected", "at", "reconciled"}
+            and _hex(value["expected"], 64)
+            and type(value["at"]) in (float, int) and math.isfinite(value["at"]) and value["at"] > 0
+            and type(value["reconciled"]) is dict
+            and value["reconciled"].get("descendants") == "stopped"
+            and value["reconciled"].get("outcome") == "success")
+
+
+def _ft_repair_history(e):
+    tests, retry = e.get("tests"), e.get("reference_retry")
+    if (type(tests) is not dict or set(tests) != {"acceptance", "test_tracker_evidence.py", "test_tracker_evidence_ui.py"}
+            or tests != e.get("acceptance_checkpoint") or type(retry) is not dict
+            or set(retry) != {"previous_test", "failure", "candidate_dir"}
+            or not _ft_claim(retry["previous_test"]) or not _ft_claim(e.get("test_once"))
+            or retry["candidate_dir"] != e.get("candidate_dir")
+            or type(e.get("resume_once")) is not dict or e["resume_once"].get("candidate_only") is not True):
+        return False
+    failure = retry["failure"]
+    if (type(failure) is not dict or failure.get("exception") != "ObservationCommandFailed"
+            or failure.get("operation") != "acceptance" or failure.get("observation") != "reference"
+            or type(failure.get("exit_code")) is not int or failure["exit_code"] != 1
+            or type(failure.get("generations")) is not int or failure["generations"] != 2
+            or failure.get("stage") != "TESTING" or failure.get("version") != 1
+            or not _hex(failure.get("directory"), 32)):
+        return False
+    for name, minimum in (("test_tracker_evidence.py", 4), ("test_tracker_evidence_ui.py", 3)):
+        if type(tests[name]) is not int or not minimum <= tests[name] <= 1000:
+            return False
+    acceptance = tests["acceptance"]
+    return (type(acceptance) is dict and set(acceptance) == {"version", "snapshot", "reference", "native"}
+            and type(acceptance["version"]) is int and acceptance["version"] > 0
+            and all(_hex(acceptance[k], 64) for k in ("snapshot", "reference", "native"))
+            and all(_hex(e.get(k), 32) for k in ("candidate_dir", "baseline_dir"))
+            and all(type(e.get(k)) is dict and bool(e[k])
+                    and all(type(n) is str and _hex(h, 64) for n, h in e[k].items())
+                    for k in ("baseline", "candidate")))
 
 
 class DevelopmentQueue(Queue):
@@ -166,12 +211,14 @@ class DevelopmentQueue(Queue):
             if (resume_fingerprint(record) != expected or record.get("state") != "BLOCKED_HUMAN"
                     or record.get("last_error") != "FT-D01 validation failed; inspect test/review receipts"
                     or e.get("candidate_stage") != "repair" or e.get("repair_reason") != "review"
-                    or e.get("generations") != 2 or e.get("reviews") != 1
-                    or not all(e.get(k) for k in ("candidate", "candidate_dir", "baseline", "baseline_dir",
-                                                "resume_once", "test_once", "reference_retry", "tests", "acceptance_checkpoint"))
+                    or type(e.get("generations")) is not int or e["generations"] != 2
+                    or type(e.get("reviews")) is not int or e["reviews"] != 1
+                    or not _ft_repair_history(e)
+                    or type(reconciliation) is not dict or set(reconciliation) != {"at", "reconciled"}
+                    or not _ft_claim({"expected": expected, **reconciliation})
                     or type(review) is not dict or set(review) != {"approved", "reason"}
                     or review["approved"] is not False or type(review["reason"]) is not str
-                    or not 0 < len(review["reason"]) <= 2000
+                    or not 0 < len(review["reason"]) <= 2000 or not review["reason"].strip()
                     or any(e.get(k) for k in ("repair_once", "failure", "intent", "pr", "head", "publications",
                                             "reviewed", "review_pending", "reviewed_dir", "patch"))):
                 raise ValueError("FT-D01 correction state changed or is ambiguous")

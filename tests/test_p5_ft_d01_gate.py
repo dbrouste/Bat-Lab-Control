@@ -97,7 +97,7 @@ class GateTests(unittest.TestCase):
         before,request=self.rejected_candidate()
         def claim(_):
             try:
-                DevelopmentQueue(self.root/'development.sqlite3').repair_ft_d01(request,{'at':1})
+                DevelopmentQueue(self.root/'development.sqlite3').repair_ft_d01(request,{'at':time.time(),'reconciled':{'descendants':'stopped','outcome':'success'}})
                 return True
             except ValueError:return False
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -131,10 +131,58 @@ class GateTests(unittest.TestCase):
 
     def test_interrupted_correction_never_restarts_even_with_bad_request(self):
         before,request=self.rejected_candidate()
-        self.queue.repair_ft_d01(request,{'at':1})
+        self.queue.repair_ft_d01(request,{'at':time.time(),'reconciled':{'descendants':'stopped','outcome':'success'}})
         self.assertEqual(run_cycle(self.api,repair_request={}),'BLOCKED_HUMAN')
         self.assertEqual(self.api.calls,[])
         self.assertEqual(self.queue.get('FT-D01')['evidence']['failure']['operation'],'interrupted_validation')
+
+    def test_correction_refuses_acceptance_without_supplemental_suites(self):
+        before,request=self.rejected_candidate()
+        tests={'acceptance':before['evidence']['tests']['acceptance']}
+        self.queue.update('FT-D01','BLOCKED_HUMAN',error=before['last_error'],
+                          evidence={'tests':tests,'acceptance_checkpoint':tests})
+        current=self.queue.get('FT-D01')
+        self.assertEqual(run_cycle(self.api,repair_request=resume_fingerprint(current)),'TEST_REFUSED')
+        self.assertEqual(self.queue.get('FT-D01'),current)
+        self.assertEqual(self.api.calls,[])
+
+    def test_correction_cas_rejects_malformed_truthy_history(self):
+        before,request=self.rejected_candidate()
+        for change in ({'reference_retry':True},{'reference_retry':{'unexpected':True}},
+                       {'test_once':'truthy'},{'candidate_dir':'unknown'},
+                       {'candidate':['truthy']},{'reviews':True},
+                       {'baseline':'truthy'},{'resume_once':True}):
+            self.queue.update('FT-D01','BLOCKED_HUMAN',error=before['last_error'],
+                              evidence={**before['evidence'],**change})
+            current=self.queue.get('FT-D01')
+            with self.assertRaises(ValueError):
+                self.queue.repair_ft_d01(resume_fingerprint(current),{'at':time.time(),'reconciled':{'descendants':'stopped','outcome':'success'}})
+            self.assertEqual(self.queue.get('FT-D01'),current)
+
+    def test_preclaim_correction_quota_refusal_is_bounded_and_preserves_nonce(self):
+        before,request=self.rejected_candidate()
+        for percent in (0,None):
+            self.api.percent=percent
+            self.assertEqual(run_cycle(self.api,repair_request=request),'TEST_REFUSED')
+            self.assertEqual(self.queue.get('FT-D01'),before)
+            with self.queue.transaction() as db:
+                data=json.loads(db.execute("SELECT detail FROM journal WHERE kind='TEST_REFUSED' ORDER BY seq DESC LIMIT 1").fetchone()[0])
+            self.assertEqual((data['phase'],data['exception'],data['reason']),('quota','QuotaDeferred','quota_unavailable'))
+            self.assertTrue((self.root/'FT-D01'/data['directory']/'test-refusal.json').is_file())
+        self.assertEqual(self.api.calls,[])
+
+    def test_padded_oversized_review_cannot_approve_without_durable_decision(self):
+        from test_p5_ft_d01 import Worker
+        from scripts.p5_ft_d01 import review_approved
+        reply=json.dumps({'approved':True,'reason':' '*2001+'fictional approval'})
+        self.assertFalse(review_approved(reply))
+        self.assertFalse(review_approved(json.dumps({'approved':True,'reason':'   '})))
+        with patch.object(Worker,'generate',return_value=reply):
+            self.assertEqual(run_cycle(self.api,test_request=self.expected),'BLOCKED_HUMAN')
+        e=self.queue.get('FT-D01')['evidence']
+        self.assertNotEqual(e['candidate_stage'],'approved')
+        self.assertFalse(e.get('reviewed'))
+        self.assertIsNone(e.get('review_outcome'))
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
